@@ -1,0 +1,25 @@
+{
+  "name": "@qakit/cli",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "qakit": "./dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@qakit/core": "workspace:*",
+    "@qakit/mcp": "workspace:*",
+    "@qakit/studio": "workspace:*",
+    "commander": "^15.1.0"
+  }
+}

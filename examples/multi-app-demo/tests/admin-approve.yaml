@@ -1,0 +1,29 @@
+name: Admin approves order and verifies via API and DB
+app: admin
+tags:
+  - smoke
+  - admin
+  - e2e
+beforeSteps: []
+steps:
+  - name: Approve latest order in Admin Portal
+    action: admin.approveLatestOrder
+    with: {}
+    saveAs: approval
+  - name: Verify order list API returns 200
+    action: api.request
+    with:
+      method: GET
+      url: /api/orders
+  - action: api.assertStatus
+    with:
+      expected: 200
+  - name: Verify APPROVED status in read-only DB
+    action: db.assertRow
+    with:
+      sql: SELECT status FROM orders WHERE id = ?
+      params:
+        - $vars.approval.approvedOrderId
+      expected:
+        status: APPROVED
+afterSteps: []

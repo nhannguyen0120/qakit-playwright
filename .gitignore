@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+.qakit/
+*.db
+*.db-journal
+*.db-wal
+test-results/
+playwright-report/
+.env
+.env.*
+!.env.example
+.agents/

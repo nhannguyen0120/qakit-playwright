@@ -1,0 +1,10 @@
+{
+  "name": "Multi-App E2E Smoke Suite",
+  "description": "End-to-end UI + API + Read-Only DB verification across Storefront and Admin apps",
+  "tests": [
+    "../tests/storefront-checkout.yaml",
+    "../tests/admin-approve.yaml"
+  ],
+  "retries": 0,
+  "stopOnFailure": true
+}

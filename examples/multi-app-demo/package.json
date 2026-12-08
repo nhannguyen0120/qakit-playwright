@@ -1,0 +1,12 @@
+{
+  "name": "@qakit/example-multi-app-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "demo": "tsx run-demo.ts"
+  },
+  "dependencies": {
+    "@qakit/core": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}

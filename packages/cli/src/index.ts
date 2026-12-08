@@ -1,0 +1,578 @@
+#!/usr/bin/env node
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  type BrowserEngineName,
+  exportJsonSuiteJsonSchema,
+  exportYamlTestCaseJsonSchema,
+  formatConsoleReport,
+  formatHtmlReport,
+  formatJsonReport,
+  formatJunitXmlReport,
+  getPlaywrightExecutablePath,
+  type LogLevel,
+  loadDataModule,
+  loadJsonTestSuite,
+  loadQakitConfig,
+  loadYamlTestAsset,
+  parseShardSpec,
+  QakitLogger,
+  resolveSafePath,
+  runTestAssetFile,
+  runTestSuiteFile,
+  type SuiteRunResult,
+  type TraceMode,
+  writeAllureResults,
+} from "@qakit/core";
+import { startQakitMcpHttpServer, startQakitMcpStdioServer } from "@qakit/mcp";
+import { startStudioServer } from "@qakit/studio";
+import { Command } from "commander";
+
+async function resolveRuntime(configOpt?: string) {
+  const configPath = path.resolve(configOpt ?? "qakit.config.ts");
+  return loadQakitConfig(configPath);
+}
+
+export function createCliProgram(): Command {
+  const program = new Command();
+  program
+    .name("qakit")
+    .description(
+      "Keyword-driven Playwright + API + Read-Only DB testing framework & Domain-Aware MCP",
+    )
+    .version("0.1.0");
+
+  program
+    .command("run <target>")
+    .description("Run a YAML test case or JSON test suite")
+    .option("-c, --config <path>", "Path to qakit.config.ts", "qakit.config.ts")
+    .option("-e, --env <name>", "Environment name from qakit.config.ts environments")
+    .option(
+      "-b, --browser <engine>",
+      "Playwright browser engine: chromium | firefox | webkit",
+      (val: string): BrowserEngineName => {
+        const valid: readonly BrowserEngineName[] = ["chromium", "firefox", "webkit"];
+        if (!valid.includes(val as BrowserEngineName)) {
+          throw new Error(`Invalid --browser "${val}". Allowed: ${valid.join(", ")}.`);
+        }
+        return val as BrowserEngineName;
+      },
+      "chromium",
+    )
+    .option("--headed", "Run Playwright browser in headed mode", false)
+    .option("--slow-mo <ms>", "Slow down Playwright operations by N ms for debugging", (val) => {
+      const parsed = Number.parseInt(val, 10);
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 10000) {
+        throw new Error("--slow-mo must be an integer between 0 and 10000.");
+      }
+      return parsed;
+    })
+    .option("-w, --workers <count>", "Parallel workers for JSON suites", (val) => {
+      const parsed = Number.parseInt(val, 10);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 32) {
+        throw new Error("--workers must be an integer between 1 and 32.");
+      }
+      return parsed;
+    })
+    .option("--tag <tags>", "Comma-separated tags to include (suites)")
+    .option("--exclude-tag <tags>", "Comma-separated tags to exclude (suites)")
+    .option("--shard <spec>", 'CI sharding spec "<index>/<total>" (e.g. "1/4")')
+    .option("--screenshot-on-failure", "Auto-capture screenshot on UI test failure", false)
+    .option("--screenshot-every-step", "Capture screenshot evidence after every UI step", false)
+    .option(
+      "--trace <mode>",
+      "Playwright trace mode: off | on | retain-on-failure",
+      (val: string): TraceMode => {
+        const valid: readonly TraceMode[] = ["off", "on", "retain-on-failure"];
+        if (!valid.includes(val as TraceMode)) {
+          throw new Error(`Invalid --trace "${val}". Allowed: ${valid.join(", ")}.`);
+        }
+        return val as TraceMode;
+      },
+      "off",
+    )
+    .option(
+      "-l, --log-level <level>",
+      "Log level: debug | info | warn | error | silent",
+      (val: string): LogLevel => {
+        const valid: readonly LogLevel[] = ["debug", "info", "warn", "error", "silent"];
+        if (!valid.includes(val as LogLevel)) {
+          throw new Error(`Invalid --log-level "${val}". Allowed: ${valid.join(", ")}.`);
+        }
+        return val as LogLevel;
+      },
+      "silent",
+    )
+    .option(
+      "-r, --report <format>",
+      "Report format: console | json | junit | html",
+      (val: string) => {
+        const valid = ["console", "json", "junit", "html"];
+        if (!valid.includes(val)) {
+          throw new Error(`Invalid --report "${val}". Allowed: ${valid.join(", ")}.`);
+        }
+        return val;
+      },
+      "console",
+    )
+    .option("--report-file <path>", "Write formatted report output to a file path")
+    .option("--allure-results <dir>", "Write standard Allure 2/3 results + attachments directory")
+    .action(
+      async (
+        target: string,
+        opts: {
+          config: string;
+          env?: string;
+          browser: BrowserEngineName;
+          headed: boolean;
+          slowMo?: number;
+          workers?: number;
+          tag?: string;
+          excludeTag?: string;
+          shard?: string;
+          screenshotOnFailure: boolean;
+          screenshotEveryStep: boolean;
+          trace: TraceMode;
+          logLevel: LogLevel;
+          report: string;
+          reportFile?: string;
+          allureResults?: string;
+        },
+      ) => {
+        const runtime = await resolveRuntime(opts.config);
+        const logger = new QakitLogger(opts.logLevel);
+        const absTarget = path.resolve(target);
+        const commonOpts = {
+          env: opts.env,
+          browserType: opts.browser,
+          headed: opts.headed,
+          slowMo: opts.slowMo,
+          logger,
+          screenshotOnFailure: opts.screenshotOnFailure,
+          screenshotEveryStep: opts.screenshotEveryStep,
+          trace: opts.trace,
+        };
+        let result: SuiteRunResult | Awaited<ReturnType<typeof runTestAssetFile>>[number];
+        if (absTarget.endsWith(".json")) {
+          result = await runTestSuiteFile(runtime, absTarget, {
+            ...commonOpts,
+            workers: opts.workers,
+            tags: opts.tag
+              ? opts.tag
+                  .split(",")
+                  .map((t) => t.trim())
+                  .filter(Boolean)
+              : undefined,
+            excludeTags: opts.excludeTag
+              ? opts.excludeTag
+                  .split(",")
+                  .map((t) => t.trim())
+                  .filter(Boolean)
+              : undefined,
+            shard: opts.shard ? parseShardSpec(opts.shard) : undefined,
+          });
+        } else {
+          const caseResults = await runTestAssetFile(runtime, absTarget, commonOpts);
+          if (caseResults.length === 1 && caseResults[0]) {
+            result = caseResults[0];
+          } else {
+            const passedCount = caseResults.filter((r) => r.status === "passed").length;
+            const failedCount = caseResults.length - passedCount;
+            result = {
+              name: path.basename(absTarget),
+              filePath: absTarget,
+              workers: 1,
+              status: failedCount === 0 ? "passed" : "failed",
+              durationMs: caseResults.reduce((sum, r) => sum + r.durationMs, 0),
+              passedCount,
+              failedCount,
+              results: caseResults,
+            };
+          }
+        }
+
+        let formatted: string;
+        if (opts.report === "json") {
+          formatted = formatJsonReport(result);
+        } else if (opts.report === "junit") {
+          formatted = formatJunitXmlReport(result);
+        } else if (opts.report === "html") {
+          formatted = formatHtmlReport(result);
+        } else {
+          formatted = formatConsoleReport(result);
+        }
+
+        if (opts.reportFile) {
+          const outPath = path.resolve(opts.reportFile);
+          await fs.mkdir(path.dirname(outPath), { recursive: true });
+          await fs.writeFile(outPath, formatted, "utf8");
+          console.log(`REPORT WRITTEN: ${outPath}`);
+        } else {
+          console.log(formatted);
+        }
+
+        if (opts.allureResults) {
+          const allureOut = await writeAllureResults(result, opts.allureResults, {
+            envName: opts.env,
+          });
+          console.log(
+            `ALLURE RESULTS WRITTEN: ${allureOut.outputDir} (${allureOut.resultCount} results, ${allureOut.attachmentCount} attachments)`,
+          );
+        }
+
+        if (result.status !== "passed") {
+          process.exitCode = 1;
+        }
+      },
+    );
+
+  program
+    .command("validate <target>")
+    .description("Validate a YAML test case or JSON suite against config, actions, and $data")
+    .option("-c, --config <path>", "Path to qakit.config.ts", "qakit.config.ts")
+    .action(async (target: string, opts: { config: string }) => {
+      const runtime = await resolveRuntime(opts.config);
+      const absTarget = path.resolve(target);
+
+      const validateYaml = async (yamlTarget: string) => {
+        const { filePath, testCases } = await loadYamlTestAsset(runtime.workspaceRoot, yamlTarget);
+        for (const testCase of testCases) {
+          if (!runtime.config.apps[testCase.app]) {
+            const known = Object.keys(runtime.config.apps).join(", ");
+            throw new Error(
+              `Unknown app "${testCase.app}" in "${filePath}". Known apps: ${known}. Hint: register "${testCase.app}" in qakit.config.ts.`,
+            );
+          }
+          if (testCase.data) {
+            await loadDataModule(runtime.workspaceRoot, testCase.data, filePath);
+          }
+          const allSteps = [
+            ...(testCase.beforeSteps ?? []).map((step, i) => ({
+              step,
+              phase: "beforeSteps",
+              index: i,
+            })),
+            ...testCase.steps.map((step, i) => ({ step, phase: "steps", index: i })),
+            ...(testCase.afterSteps ?? []).map((step, i) => ({
+              step,
+              phase: "afterSteps",
+              index: i,
+            })),
+          ];
+          for (const item of allSteps) {
+            try {
+              runtime.registry.resolve(testCase.app, item.step.action);
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              throw new Error(
+                `Validation failed in "${filePath}" (${testCase.name}) at ${item.phase} #${item.index + 1} (${item.step.action}): ${msg}`,
+              );
+            }
+          }
+        }
+        return filePath;
+      };
+
+      if (absTarget.endsWith(".json")) {
+        const { filePath, suite } = await loadJsonTestSuite(runtime.workspaceRoot, absTarget);
+        if (suite.setup) {
+          await validateYaml(path.resolve(path.dirname(filePath), suite.setup));
+        }
+        for (const rel of suite.tests) {
+          await validateYaml(path.resolve(path.dirname(filePath), rel));
+        }
+        console.log(`VALID suite: ${suite.name} (${suite.tests.length} test files)`);
+      } else {
+        const filePath = await validateYaml(absTarget);
+        console.log(`VALID test: ${filePath}`);
+      }
+    });
+
+  program
+    .command("list-actions")
+    .description("List registered Global and App-scoped actions")
+    .option("-c, --config <path>", "Path to qakit.config.ts", "qakit.config.ts")
+    .option("-a, --app <appId>", "Filter actions available for a specific target app")
+    .option("--json", "Output JSON metadata with schemas", false)
+    .action(async (opts: { config: string; app?: string; json: boolean }) => {
+      const runtime = await resolveRuntime(opts.config);
+      if (opts.app && !runtime.config.apps[opts.app]) {
+        throw new Error(
+          `Unknown app "${opts.app}". Available apps: ${Object.keys(runtime.config.apps).join(", ")}.`,
+        );
+      }
+
+      if (opts.json) {
+        const payload = opts.app
+          ? runtime.registry.listSchemasForApp(opts.app)
+          : runtime.registry.getAll().map((a) => ({
+              id: a.id,
+              scope: a.scope,
+              description: a.description,
+            }));
+        console.log(JSON.stringify(payload, null, 2));
+        return;
+      }
+
+      const actions = opts.app ? runtime.registry.getForApp(opts.app) : runtime.registry.getAll();
+      for (const a of actions) {
+        console.log(`[${a.scope}] ${a.id} - ${a.description}`);
+      }
+    });
+
+  program
+    .command("mcp")
+    .description(
+      "Start the Domain-Aware MCP server (Stdio by default, or --http for localhost HTTP)",
+    )
+    .option("-c, --config <path>", "Path to qakit.config.ts", "qakit.config.ts")
+    .option("--http", "Run offline/local Streamable HTTP MCP server on 127.0.0.1", false)
+    .option("-p, --port <port>", "Local HTTP port when --http is enabled (default 4330)", (val) => {
+      const parsed = Number.parseInt(val, 10);
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+        throw new Error("--port must be an integer between 0 and 65535.");
+      }
+      return parsed;
+    })
+    .action(async (opts: { config: string; http: boolean; port?: number }) => {
+      const runtime = await resolveRuntime(opts.config);
+      if (opts.http) {
+        const handle = await startQakitMcpHttpServer(runtime, { port: opts.port });
+        console.log(`qakit MCP (Streamable HTTP) running at ${handle.url}`);
+        console.log("Press Ctrl+C to stop.");
+        const shutdown = () => {
+          void handle.close().finally(() => process.exit(0));
+        };
+        process.once("SIGINT", shutdown);
+        process.once("SIGTERM", shutdown);
+      } else {
+        await startQakitMcpStdioServer(runtime);
+      }
+    });
+
+  program
+    .command("init")
+    .description(
+      "Scaffold a minimal runnable qakit workspace (config, $data, YAML test, JSON suite)",
+    )
+    .option("-d, --dir <path>", "Target directory", ".")
+    .option("-f, --force", "Overwrite existing scaffold files", false)
+    .action(async (opts: { dir: string; force: boolean }) => {
+      const root = path.resolve(opts.dir);
+      const files: Array<{ rel: string; content: string }> = [
+        {
+          rel: "qakit.config.ts",
+          content: `import { defineConfig } from "@qakit/core";\n\nexport default defineConfig({\n  apps: {\n    web: {\n      baseUrl: "https://example.com",\n      description: "Primary web application",\n    },\n  },\n});\n`,
+        },
+        {
+          rel: ".env.example",
+          content: `# Copy to .env and reference as $env.APP_BASE_URL in YAML steps\nAPP_BASE_URL=https://example.com\n`,
+        },
+        {
+          rel: ".qakit/schemas/qakit.test.schema.json",
+          content: `${JSON.stringify(exportYamlTestCaseJsonSchema(), null, 2)}\n`,
+        },
+        {
+          rel: ".qakit/schemas/qakit.suite.schema.json",
+          content: `${JSON.stringify(exportJsonSuiteJsonSchema(), null, 2)}\n`,
+        },
+        {
+          rel: "data/example.data.ts",
+          content: `export default () => ({\n  expectedHeading: "Example Domain",\n});\n`,
+        },
+        {
+          rel: "tests/smoke/example.yaml",
+          content: `# yaml-language-server: $schema=../../.qakit/schemas/qakit.test.schema.json\nname: "Example home page check"\napp: "web"\ndata: "../../data/example.data.ts"\ntags: ["smoke"]\nsteps:\n  - name: "Open home page"\n    action: "ui.goto"\n    with:\n      url: "/"\n  - name: "Verify heading"\n    action: "ui.assertText"\n    with:\n      selector: "h1"\n      expected: "$data.expectedHeading"\n`,
+        },
+        {
+          rel: "suites/smoke.suite.json",
+          content: `${JSON.stringify({ $schema: "../.qakit/schemas/qakit.suite.schema.json", name: "Smoke Suite", workers: 2, retries: 0, tests: ["../tests/smoke/example.yaml"] }, null, 2)}\n`,
+        },
+      ];
+
+      for (const f of files) {
+        const dest = path.join(root, f.rel);
+        const exists = await fs
+          .access(dest)
+          .then(() => true)
+          .catch(() => false);
+        if (exists && !opts.force) {
+          console.log(`SKIP (exists): ${f.rel}`);
+          continue;
+        }
+        await fs.mkdir(path.dirname(dest), { recursive: true });
+        await fs.writeFile(dest, f.content, "utf8");
+        console.log(`CREATED: ${f.rel}`);
+      }
+    });
+
+  program
+    .command("studio")
+    .description("Launch the Local Visual Test Studio web app")
+    .option("-c, --config <path>", "Path to qakit.config.ts", "qakit.config.ts")
+    .option("-p, --port <port>", "Local port (default 4320)", (val) => {
+      const parsed = Number.parseInt(val, 10);
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+        throw new Error("--port must be an integer between 0 and 65535.");
+      }
+      return parsed;
+    })
+    .action(async (opts: { config: string; port?: number }) => {
+      const runtime = await resolveRuntime(opts.config);
+      const handle = await startStudioServer(runtime, { port: opts.port });
+      console.log(`qakit studio running at ${handle.url}`);
+      console.log("Press Ctrl+C to stop.");
+      const shutdown = () => {
+        void handle.close().finally(() => process.exit(0));
+      };
+      process.once("SIGINT", shutdown);
+      process.once("SIGTERM", shutdown);
+    });
+
+  program
+    .command("add-action <appId> <actionName>")
+    .description("Scaffold a new App-scoped custom action with Zod input schema")
+    .option("-d, --dir <path>", "Output directory for action file", "actions")
+    .option("--force", "Overwrite existing action file", false)
+    .action(async (appId: string, actionName: string, opts: { dir: string; force: boolean }) => {
+      if (!/^[a-zA-Z0-9_-]+$/.test(appId) || !/^[a-zA-Z0-9_-]+$/.test(actionName)) {
+        throw new Error(
+          'appId and actionName may only contain letters, numbers, hyphens, and underscores (e.g. "storefront" "checkout").',
+        );
+      }
+      const root = path.resolve(opts.dir);
+      const fileName = `${appId}.${actionName}.action.ts`;
+      const dest = resolveSafePath(root, fileName);
+      const exists = await fs
+        .access(dest)
+        .then(() => true)
+        .catch(() => false);
+      if (exists && !opts.force) {
+        throw new Error(`Action file already exists: ${dest}. Pass --force to overwrite.`);
+      }
+      const rawExport = `${appId}_${actionName}_action`.replace(/[^a-zA-Z0-9_]/g, "_");
+      const exportName = /^[0-9]/.test(rawExport) ? `_${rawExport}` : rawExport;
+      const content = `import { defineAction } from "@qakit/core";
+import { z } from "zod";
+
+export const ${exportName} = defineAction({
+  id: "${appId}.${actionName}",
+  scope: "${appId}",
+  description: "Custom ${appId} action: ${actionName}",
+  inputSchema: z.object({
+    value: z.string().min(1).describe("Input value"),
+  }),
+  async run(ctx, input) {
+    if (!ctx.ui) {
+      throw new Error("UI session is not active for ${appId}.${actionName}");
+    }
+    ctx.logger.info("Running ${appId}.${actionName}", { value: input.value });
+    return { ok: true, value: input.value };
+  },
+});
+`;
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      await fs.writeFile(dest, content, "utf8");
+      console.log(`CREATED ACTION: ${dest}`);
+      console.log(
+        `Hint: import { ${exportName} } in qakit.config.ts and add it to the "actions" array.`,
+      );
+    });
+
+  program
+    .command("schema")
+    .description("Export JSON Schemas for VS Code / Cursor YAML & Suite autocomplete")
+    .option("-d, --dir <path>", "Output directory for JSON schemas", ".qakit/schemas")
+    .action(async (opts: { dir: string }) => {
+      const outDir = path.resolve(opts.dir);
+      await fs.mkdir(outDir, { recursive: true });
+      const testSchemaPath = path.join(outDir, "qakit.test.schema.json");
+      const suiteSchemaPath = path.join(outDir, "qakit.suite.schema.json");
+      await fs.writeFile(
+        testSchemaPath,
+        `${JSON.stringify(exportYamlTestCaseJsonSchema(), null, 2)}\n`,
+        "utf8",
+      );
+      await fs.writeFile(
+        suiteSchemaPath,
+        `${JSON.stringify(exportJsonSuiteJsonSchema(), null, 2)}\n`,
+        "utf8",
+      );
+      console.log(`SCHEMA WRITTEN: ${testSchemaPath}`);
+      console.log(`SCHEMA WRITTEN: ${suiteSchemaPath}`);
+    });
+
+  program
+    .command("doctor")
+    .description("Verify Node.js, Playwright browsers, qakit.config.ts, and read-only DB health")
+    .option("-c, --config <path>", "Path to qakit.config.ts", "qakit.config.ts")
+    .action(async (opts: { config: string }) => {
+      let hasFailure = false;
+      const [major, minor] = process.versions.node.split(".").map((n) => Number.parseInt(n, 10));
+      if ((major ?? 0) > 22 || ((major ?? 0) === 22 && (minor ?? 0) >= 5)) {
+        console.log(`[OK] Node.js v${process.versions.node} (>= 22.5.0)`);
+      } else {
+        hasFailure = true;
+        console.log(`[FAIL] Node.js v${process.versions.node} — qakit requires Node.js >= 22.5.0.`);
+      }
+
+      try {
+        const execPath = getPlaywrightExecutablePath("chromium");
+        await fs.access(execPath);
+        console.log(`[OK] Playwright Chromium ready (${execPath})`);
+      } catch {
+        hasFailure = true;
+        console.log(
+          '[FAIL] Playwright Chromium binary missing. Fix: run "npx playwright install chromium".',
+        );
+      }
+
+      try {
+        const runtime = await resolveRuntime(opts.config);
+        const appIds = Object.keys(runtime.config.apps);
+        console.log(
+          `[OK] Config loaded (${runtime.configPath}) — ${appIds.length} app(s): ${appIds.join(", ")}, ${runtime.registry.getAll().length} actions`,
+        );
+        for (const appId of appIds) {
+          const db = runtime.createDbAdapterForApp(appId);
+          if (!db) continue;
+          try {
+            await db.queryAll("SELECT 1 AS ok");
+            console.log(`[OK] Read-only DB connection healthy for app "${appId}"`);
+          } catch (err) {
+            hasFailure = true;
+            console.log(
+              `[FAIL] DB check failed for app "${appId}": ${err instanceof Error ? err.message : String(err)}`,
+            );
+          } finally {
+            await db.close();
+          }
+        }
+      } catch (err) {
+        console.log(
+          `[WARN] Config not loaded (${opts.config}): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+
+      if (hasFailure) {
+        process.exitCode = 1;
+      }
+    });
+
+  return program;
+}
+
+const isMain =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]!).toLowerCase() ===
+    path.resolve(fileURLToPath(import.meta.url)).toLowerCase();
+
+if (isMain) {
+  createCliProgram()
+    .parseAsync(process.argv)
+    .catch((err) => {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exitCode = 1;
+    });
+}

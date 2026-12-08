@@ -1,0 +1,25 @@
+name: "Storefront checkout creates order in DB"
+app: "storefront"
+data: "../data/checkout.data.ts"
+tags: ["smoke", "storefront", "e2e"]
+steps:
+  - name: "Sign in as customer"
+    action: "storefront.login"
+    with:
+      email: "$data.customer.email"
+      password: "$data.customer.password"
+  - name: "Submit order in storefront UI"
+    action: "storefront.placeOrder"
+    with:
+      item: "$data.order.item"
+      quantity: "$data.order.quantity"
+    saveAs: "created"
+  - name: "Verify persisted order via read-only DB"
+    action: "db.assertRow"
+    with:
+      sql: "SELECT item, qty, status FROM orders WHERE id = ?"
+      params: ["$vars.created.orderId"]
+      expected:
+        item: "$data.order.item"
+        qty: "$data.order.quantity"
+        status: "CREATED"
