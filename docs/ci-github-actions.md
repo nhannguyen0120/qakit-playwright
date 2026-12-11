@@ -20,20 +20,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v4
+      - uses: pnpm/setup@v1
         with:
-          node-version: "22"
-          cache: "pnpm"
+          runtime: node@22
+          cache: true
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
+        run: pnpm --filter @qakit/core exec playwright install --with-deps chromium
 
       - name: Validate YAML & Suite contracts offline
         run: npx qakit validate suites/smoke.suite.json --config qakit.config.ts
