@@ -2,8 +2,8 @@ packages:
   - "packages/*"
   - "examples/*"
 
-onlyBuiltDependencies:
-  - esbuild
+allowBuilds:
+  esbuild: true
 
 overrides:
   minimatch: ">=11.0.8"
