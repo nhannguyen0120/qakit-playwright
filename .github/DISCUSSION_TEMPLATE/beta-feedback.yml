@@ -1,0 +1,25 @@
+title: "[Beta Feedback] <short summary>"
+labels: ["beta-feedback"]
+body:
+  - type: input
+    id: ttv
+    attributes:
+      label: How long did setup and your first passing run take?
+      placeholder: "e.g., 4 minutes on Windows 11 / macOS"
+    validations:
+      required: true
+  - type: textarea
+    id: friction
+    attributes:
+      label: What was confusing, broken, or missing?
+    validations:
+      required: true
+  - type: textarea
+    id: value
+    attributes:
+      label: What worked best for your QA workflow?
+  - type: input
+    id: current_tool
+    attributes:
+      label: What testing tool do you use today?
+      placeholder: "e.g., Playwright TS, Katalon, Robot Framework, Cypress"

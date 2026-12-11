@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://qakit.dev/sitemap.xml

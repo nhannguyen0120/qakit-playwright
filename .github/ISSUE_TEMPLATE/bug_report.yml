@@ -1,0 +1,30 @@
+name: Bug Report
+description: Report a bug in @qakit/core, @qakit/studio, @qakit/cli, @qakit/mcp, or DB adapters
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps
+      description: Exact command, YAML snippet, or Studio click sequence.
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment (OS, Node.js, pnpm, qakit version)
+      placeholder: "Windows 11 / Node v22.x / pnpm 12.x / qakit 0.2.0"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error Output / Logs (please redact any secrets)
+      render: shell

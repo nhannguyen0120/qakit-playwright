@@ -3,17 +3,21 @@ export { createApiGlobalActions } from "./actions/builtins-api.js";
 export { createDbGlobalActions } from "./actions/builtins-db.js";
 export { createUiGlobalActions } from "./actions/builtins-ui.js";
 export { defineAction } from "./actions/define-action.js";
-export { ActionRegistry } from "./actions/registry.js";
+export { ActionRegistry, inferActionCapability } from "./actions/registry.js";
 export type {
   ActionContext,
   ActionDefinition,
+  ActionRiskLevel,
   ActionSchemaMetadata,
   ApiAdapter,
   ApiRequestOptions,
   ApiResponseSnapshot,
+  CapabilityId,
   CookieInput,
   DbAdapter,
+  DomainPack,
   MockRouteResponse,
+  QakitPlugin,
   UiAdapter,
 } from "./actions/types.js";
 
@@ -27,6 +31,7 @@ export {
   LocatorDescriptorSchema,
   type LocatorInput,
   LocatorInputSchema,
+  resolveAppiumLocator,
   resolvePlaywrightLocator,
 } from "./adapters/locator-builder.js";
 export {
@@ -43,6 +48,7 @@ export {
   type BrowserContextConfig,
   createRuntimeFromConfig,
   defineConfig,
+  defineDomainPack,
   type EnvironmentOverride,
   type LoadedQakitRuntime,
   loadQakitConfig,
@@ -65,6 +71,7 @@ export {
   type LogLevel,
   type LogSink,
   QakitLogger,
+  type SystemLayer,
 } from "./logger.js";
 export {
   type WriteAllureOptions,
@@ -106,6 +113,7 @@ export {
 export { resolveSafePath } from "./security/path-guard.js";
 export { redactSecrets } from "./security/secret-redactor.js";
 export { assertReadOnlySql } from "./security/sql-guard.js";
+export { assertAllowedTargetUrl, checkCommandAvailable } from "./security/target-guard.js";
 export {
   loadJsonTestSuite,
   loadYamlTestAsset,

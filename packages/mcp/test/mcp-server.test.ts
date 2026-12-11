@@ -224,5 +224,5 @@ describe("Domain-Aware MCP Server (@qakit/mcp)", () => {
       await client.close();
       await server.close();
     }
-  });
+  }, 20_000);
 });

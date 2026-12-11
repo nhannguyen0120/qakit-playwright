@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import path from "node:path";
 import type { Browser } from "playwright";
 import { launchSharedBrowser } from "../adapters/ui-adapter.js";
@@ -21,6 +22,7 @@ export interface ShardSpec {
 }
 
 export interface SuiteRunResult {
+  readonly runId?: string;
   readonly name: string;
   readonly filePath: string;
   readonly workers: number;
@@ -73,6 +75,7 @@ export async function runTestSuiteFile(
   options: RunSuiteOptions = {},
 ): Promise<SuiteRunResult> {
   const startedAt = Date.now();
+  const runId = options.runId ?? crypto.randomUUID();
   const { filePath, suite } = await loadJsonTestSuite(runtime.workspaceRoot, suitePath);
   const suiteDir = path.dirname(filePath);
 
@@ -82,6 +85,7 @@ export async function runTestSuiteFile(
     const setupPath = path.resolve(suiteDir, suite.setup);
     const ranSetup = await runTestAssetFile(runtime, setupPath, {
       ...options,
+      runId,
       workerId: "setup",
     });
     setupResults.push(...ranSetup);
@@ -90,11 +94,13 @@ export async function runTestSuiteFile(
       const failedCount = setupResults.length - passedCount;
       options.onEvent?.({
         type: "suite:start",
+        runId,
         suiteName: suite.name,
         totalTests: setupResults.length,
         workers: 1,
       });
       const failedSuite: SuiteRunResult = {
+        runId,
         name: suite.name,
         filePath,
         workers: 1,
@@ -167,6 +173,7 @@ export async function runTestSuiteFile(
 
   options.onEvent?.({
     type: "suite:start",
+    runId,
     suiteName: suite.name,
     totalTests: filtered.length,
     workers: effectiveWorkers,
@@ -197,6 +204,7 @@ export async function runTestSuiteFile(
         for (let attempt = 0; attempt <= suite.retries; attempt++) {
           lastResult = await runTestCase(runtime, item.testCase, item.filePath, {
             ...options,
+            runId,
             sharedBrowser,
             workerId: slot.workerId,
             sessionId: `${slot.sessionId}${attempt > 0 ? `-retry${attempt}` : ""}`,
@@ -217,6 +225,7 @@ export async function runTestSuiteFile(
   const failedCount = results.length - passedCount;
 
   const suiteResult: SuiteRunResult = {
+    runId,
     name: suite.name,
     filePath,
     workers: effectiveWorkers,

@@ -55,18 +55,42 @@ steps:
     action: "ui.goto"
     with:
       url: "/"
-  - name: "Verify Studio header and Browser selector"
+  - name: "Verify Studio header, Health strip, and Browser selector"
     action: "ui.assertVisible"
     with:
       selector: "#global-browser"
+  - name: "Verify Dashboard Workspace Health & Quickstart strip"
+    action: "ui.assertVisible"
+    with:
+      selector: "#dashboard-quickstart"
+  - name: "Toggle Run Options popover"
+    action: "ui.click"
+    with:
+      selector: "#btn-run-opts"
+  - name: "Verify Run Mode control inside popover"
+    action: "ui.assertVisible"
+    with:
+      selector: "#global-run-mode"
   - name: "Open Test Case Folder Tree tab"
     action: "ui.click"
     with:
       selector: "[data-nav='testcase']"
-  - name: "Verify + Folder button in Test Assets tree"
+  - name: "Verify Live Validation Pill in Test Case toolbar"
     action: "ui.assertVisible"
     with:
+      selector: "#tc-valid-badge"
+  - name: "Verify + Folder button opens accessible In-App Dialog"
+    action: "ui.click"
+    with:
       selector: "#btn-tc-folder"
+  - name: "Verify In-App Dialog modal is visible"
+    action: "ui.assertVisible"
+    with:
+      selector: "#dialog-input"
+  - name: "Cancel In-App Dialog modal"
+    action: "ui.click"
+    with:
+      selector: "#dialog-cancel"
   - name: "Open Config & MCP tab"
     action: "ui.click"
     with:
@@ -82,6 +106,6 @@ steps:
     const results = await runTestAssetFile(dogfoodRuntime, dogfoodYaml);
     expect(results).toHaveLength(1);
     expect(results[0]?.status).toBe("passed");
-    expect(results[0]?.steps).toHaveLength(6);
-  }, 20_000);
+    expect(results[0]?.steps).toHaveLength(12);
+  }, 25_000);
 });

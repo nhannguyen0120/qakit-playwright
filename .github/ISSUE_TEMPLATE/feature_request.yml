@@ -1,0 +1,22 @@
+name: Feature Request
+description: Propose a new action, Studio UX improvement, CLI option, or MCP tool
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What testing workflow friction are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the expected behavior (CLI flag, YAML schema, Studio view, or MCP tool).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Current Workaround / Alternatives Considered

@@ -1,0 +1,17 @@
+name: Integration Request
+description: Request a new DB adapter, CI template, reporter, or MCP client recipe
+labels: ["integration"]
+body:
+  - type: input
+    id: target
+    attributes:
+      label: Tool / Platform / MCP Client
+      placeholder: "e.g., GitLab CI, Oracle Read-Only DB, Zed MCP"
+    validations:
+      required: true
+  - type: textarea
+    id: usecase
+    attributes:
+      label: Use Case & Expected Behavior
+    validations:
+      required: true

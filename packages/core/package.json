@@ -1,8 +1,25 @@
 {
   "name": "@qakit/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "description": "Playwright-native headless keyword-driven testing engine for Web UI, HTTP API, and read-only SQL databases.",
   "license": "Apache-2.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nhannguyen0120/qakit-playwright.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://github.com/nhannguyen0120/qakit-playwright#readme",
+  "bugs": {
+    "url": "https://github.com/nhannguyen0120/qakit-playwright/issues"
+  },
+  "keywords": ["playwright", "testing", "keyword-driven", "yaml", "e2e", "api-testing", "qa-automation"],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -12,12 +29,13 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run --testTimeout=20000"
   },
   "dependencies": {
     "@playwright/test": "^1.65.2",

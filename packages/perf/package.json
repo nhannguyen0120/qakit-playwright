@@ -1,0 +1,44 @@
+{
+  "name": "@qakit/perf",
+  "version": "0.2.0",
+  "description": "Optional performance testing plugin for qakit: Playwright Core Web Vitals, Lighthouse CLI, and Grafana k6 HTTP load testing with safety caps.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nhannguyen0120/qakit-playwright.git",
+    "directory": "packages/perf"
+  },
+  "homepage": "https://github.com/nhannguyen0120/qakit-playwright#readme",
+  "bugs": {
+    "url": "https://github.com/nhannguyen0120/qakit-playwright/issues"
+  },
+  "keywords": ["qakit", "performance", "k6", "lighthouse", "web-vitals", "load-testing", "playwright"],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --testTimeout=20000"
+  },
+  "dependencies": {
+    "@qakit/core": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}

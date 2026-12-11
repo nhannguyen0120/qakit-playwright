@@ -4,7 +4,13 @@ import { pathToFileURL } from "node:url";
 import { tsImport } from "tsx/esm/api";
 import { createBuiltinGlobalActions } from "./actions/builtins.js";
 import { ActionRegistry } from "./actions/registry.js";
-import type { ActionDefinition, DbAdapter } from "./actions/types.js";
+import type {
+  ActionDefinition,
+  CapabilityId,
+  DbAdapter,
+  DomainPack,
+  QakitPlugin,
+} from "./actions/types.js";
 import { ReadOnlySqliteAdapter } from "./adapters/db-adapter.js";
 import { resolveSafePath } from "./security/path-guard.js";
 
@@ -19,6 +25,7 @@ export interface BrowserContextConfig {
 export interface AppTargetConfig {
   readonly baseUrl: string;
   readonly description?: string;
+  readonly capabilities?: readonly CapabilityId[];
   readonly context?: BrowserContextConfig;
   readonly db?: {
     readonly type: "sqlite";
@@ -36,7 +43,13 @@ export interface QakitConfig {
   readonly workspaceRoot?: string;
   readonly apps: Record<string, AppTargetConfig>;
   readonly environments?: Record<string, EnvironmentOverride>;
+  readonly plugins?: readonly QakitPlugin[];
+  readonly domainPacks?: readonly DomainPack[];
   readonly actions?: readonly ActionDefinition[];
+}
+
+export function defineDomainPack(pack: DomainPack): DomainPack {
+  return pack;
 }
 
 export interface LoadedQakitRuntime {
@@ -120,8 +133,23 @@ export function createRuntimeFromConfig(
 
   const registry = new ActionRegistry();
   registry.registerMany(createBuiltinGlobalActions());
+  if (config.plugins) {
+    for (const plugin of config.plugins) {
+      registry.registerMany(plugin.actions);
+    }
+  }
+  if (config.domainPacks) {
+    for (const pack of config.domainPacks) {
+      registry.registerDomainPack(pack);
+    }
+  }
   if (config.actions) {
     registry.registerMany(config.actions);
+  }
+  for (const [appId, appCfg] of Object.entries(config.apps)) {
+    if (appCfg.capabilities) {
+      registry.configureAppCapabilities(appId, appCfg.capabilities);
+    }
   }
 
   const resolveAppConfig = (appId: string, envName?: string): AppTargetConfig | undefined => {

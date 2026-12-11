@@ -1,63 +1,57 @@
-# qakit — Hướng dẫn sử dụng (Tiếng Việt)
+# qakit — Hướng dẫn nhanh (Tiếng Việt · v0.2.0)
 
-> Nền tảng **Keyword-Driven Testing** mã nguồn mở (Apache-2.0) xây trên **Playwright TypeScript** — hợp nhất kiểm thử **Web UI, HTTP API, và Read-Only DB** đa ứng dụng với **Local Visual Studio**, **Official Allure 3 Report**, **Playwright Trace Viewer nhúng trực tiếp**, và **MCP Server (Offline & Live)** cho AI Agent.
+> **Nền tảng kiểm thử mã nguồn mở (Apache-2.0), local-first xây trên Playwright** — hợp nhất kiểm thử **Web UI, HTTP API và Read-Only SQL Database** với **Local Visual Studio**, **YAML đa test-case + `$data`**, **Official Allure 3 + Playwright Trace Viewer nhúng**, và **MCP Server 26 công cụ** cho AI coding agents.
+
+[English README](../README.md) · [Quickstart 5 phút](./quickstart.md) · [Khả năng đã kiểm chứng](./verified-capabilities.md) · [Cài đặt MCP](./mcp-setup.md) · [Tham gia Beta](../BETA_TESTING.md)
 
 ---
 
-## 1. Cài đặt & chạy thử trong 60 giây
+## Điểm nổi bật mới nhất
 
-**Yêu cầu:** Node.js `>= 22.5.0` và `pnpm`.
+- **Unified Abstraction & Domain Packs (`QakitPlugin` + `defineDomainPack()`):** Chuẩn hóa toàn bộ tính năng Web UI, API, DB, Mobile (`@qakit/mobile`), Performance (`@qakit/perf`) và Security (`@qakit/security`) dưới hệ thống `CapabilityId` thống nhất. Cho phép giới hạn capability theo từng App, cấu hình `defaultWith` + **1-Click Presets** trên Studio Step Card, và kiểm tra CLI (`k6`, `nuclei`, `appium`) trong tab **Config & MCP**.
+- **Unified Cross-Engine Locator Builder (Web & Mobile):** Một `LocatorBuilder` dùng chung cho cả Playwright (`role`, `label`, `testId`, `css`, `xpath`...) và Appium 2 (`accessibilityId`, `id`, `className`, `androidUiAutomator`, `iosPredicate`, `text` kèm escape XPath 1.0 an toàn), thao tác trực tiếp qua modal **Unified Locator Builder** trên Studio UI.
+- **Correlated System-Wide Logging (`runId`, `layer`, `capability`):** Liên kết log và event xuyên suốt từ `@qakit/core`, `@qakit/studio` (Live SSE + Report badge `run:<shortId>`), `@qakit/cli`, đến `@qakit/mcp` (`stderr` + `redactSecrets`).
+- **Local Visual Studio (`@qakit/studio`):** Hệ màu Playwright Emerald (Graphite Dark & Editorial Light đạt WCAG AA), Run Options Popover, Workspace Health Strip, Quickstart 1-click, Biểu đồ Regression Trend, In-App Dialog, Live Validation Pill, phím tắt `Ctrl+S` / `Ctrl+K`, và Copy Markdown Summary.
+- **An toàn DB chỉ đọc 2 lớp & MCP 26 công cụ:** Kiểm tra SQL fail-closed kết hợp transaction read-only (SQLite/PostgreSQL/MySQL), và MCP Stdio/HTTP để AI agents tự tạo test YAML + `$data` tại local ($0 token CI).
+
+---
+
+## Hình ảnh hướng dẫn trên Local Visual Studio
+
+### Bộ lọc Capability & 1-Click Presets trên Test Case Editor
+![qakit Studio Test Case Editor với Capability Filter và Presets](./assets/studio-testcase-unified.png)
+
+### Unified Locator Builder (Playwright Web & Appium 2 Mobile)
+![qakit Studio Unified Locator Builder](./assets/studio-locator-builder.png)
+
+### Quản lý Target Apps, Domain Packs & External CLI Health
+![qakit Studio Config & Domain Packs](./assets/studio-config-domain.png)
+
+---
+
+## Khởi chạy trong 60 giây
+
+> **Yêu cầu:** Node.js `>= 22.5.0` và `pnpm` (trên Windows PowerShell dùng `pnpm.cmd`).
 
 ```bash
-# 1. Cài dependencies & trình duyệt Chromium của Playwright
+# 1. Cài đặt dependencies & trình duyệt Chromium
 pnpm install
 npx playwright install chromium
 
-# 2. Build & kiểm tra môi trường
+# 2. Kiểm tra lint, build, test và chạy demo đa ứng dụng (Storefront UI + API + SQLite + Admin UI)
+pnpm lint
 pnpm build
-node packages/cli/dist/index.js doctor --config examples/multi-app-demo/qakit.config.ts
-
-# 3. Chạy toàn bộ unit/integration tests + demo E2E
 pnpm test
 pnpm --filter @qakit/example-multi-app-demo demo
-```
 
-### Khởi chạy Local Visual Studio
-
-```bash
-# Terminal 1: Khởi chạy 2 app demo (Storefront + Admin + SQLite)
-pnpm --filter @qakit/example-multi-app-demo exec tsx -e "import { startDemoServer } from './demo-server.ts'; startDemoServer('.', 4310).then((s) => { console.log(s.baseUrl); setInterval(() => {}, 60000); });"
-
-# Terminal 2: Mở qakit Studio tại http://127.0.0.1:4320
+# 3. Mở Local Visual Studio tại http://127.0.0.1:4320
 node packages/cli/dist/index.js studio --config examples/multi-app-demo/qakit.config.ts --port 4320
 ```
 
----
-
-## 2. Các tính năng nổi bật cho anh em Tester
-
-1. **8-Tab Local Studio trực quan:**
-   - **1. Dashboard:** Theo dõi tỷ lệ Pass/Fail theo từng Suite.
-   - **2. Test Case:** Quản lý theo **Cây thư mục (Folder Tree)** — tạo/đổi tên/di chuyển file & folder (tự động cập nhật đường dẫn trong `.suite.json` và `data:` để không gãy Regression Suite), chạy cả folder (`▶`), gom cả folder vào Suite (`+S`), kéo thả sắp xếp step, gợi ý biến `{$}` (`$data`/`$vars`/`$env`/`$row`) và dựng Playwright Locator (`⌖`).
-   - **3. Test Suite:** Gom nhóm test theo thư mục, chạy song song nhiều workers, hỗ trợ `setup` (đăng nhập 1 lần lưu `storageState` dùng chung).
-   - **4. Test Data:** Chỉnh sửa dữ liệu theo bảng trực quan + 4 theme IDE (`Midnight`, `Tokyo Night`, `Dracula`, `Clean Light`), tự động bảo vệ file `.data.ts` có code động.
-   - **5. Database:** Tra cứu dữ liệu **chỉ đọc (Read-Only)** an toàn (SQLite, PostgreSQL, MySQL).
-   - **6. Config & `.env`:** Quản lý biến môi trường `.env`, tạo nhanh Custom Action (`+ New Custom Action`), và copy 1-click cấu hình kết nối **MCP**.
-   - **7. Recording:** Dùng **Playwright Codegen chính chủ** (chọn Chromium/Chrome/Edge/Firefox/WebKit), tự biên dịch sang YAML và tự tách dữ liệu nhập vào `$data`.
-   - **8. Report:** Nhúng trực tiếp **Official Allure 3 Awesome Report** và **Playwright Trace Viewer** ngay trong Studio (xem được trace cho cả case Pass và Fail), kèm công tắc **Shots: Every Step** chụp ảnh từng bước khi cần audit chi tiết.
-2. **YAML đa test case + Data-Driven (`forEach`):**
-   - Một file `.yaml` chứa nhiều `cases`, dùng chung `beforeSteps` / `afterSteps` / `data`, chạy lặp theo mảng dữ liệu với `forEach: "$data.users"` (`$row.*`, `$rowIndex`).
-   - Hỗ trợ autocomplete & báo lỗi ngay trong VS Code / Cursor nhờ lệnh `qakit schema`.
-3. **Kết nối AI Agent từ project khác qua MCP (100% Offline/Local):**
-   - Chạy qua **Stdio** (`qakit mcp --config qakit.config.ts`) hoặc **Localhost HTTP** (`qakit mcp --http --port 4330 --config qakit.config.ts`).
-   - Cung cấp 21 tool đầy đủ để AI Agent từ repo khác tự thực hiện trọn vòng đời: *Đọc Requirement → Inspect DOM (`session_snapshot`) → Record (`session_exec`) → Lưu Multi-Case YAML + `$data` → Gắn vào Regression Suite → Chạy verify & xuất Allure Report*.
-
----
-
-## 3. Khởi tạo dự án mới cho team bạn
-
-```bash
-node packages/cli/dist/index.js init --dir ./my-qa-tests
-node packages/cli/dist/index.js doctor --config ./my-qa-tests/qakit.config.ts
-node packages/cli/dist/index.js studio --config ./my-qa-tests/qakit.config.ts
-```
+## Tài liệu chi tiết (Tiếng Anh chuẩn OSS)
+- [docs/quickstart.md](./quickstart.md) — Chạy test đầu tiên trong 5 phút
+- [docs/verified-capabilities.md](./verified-capabilities.md) — Ma trận tương thích & kiểm chứng thực tế
+- [docs/mcp-setup.md](./mcp-setup.md) — Kết nối MCP với Cursor / Claude Code / Antigravity / VS Code
+- [docs/ci-github-actions.md](./ci-github-actions.md) — Tích hợp GitHub Actions & parallel sharding
+- [docs/migration-guide.md](./migration-guide.md) — Hướng dẫn chuyển đổi từ Katalon / Robot Framework / Playwright thuần
+- [docs/troubleshooting.md](./troubleshooting.md) & [docs/faq.md](./faq.md)

@@ -25,8 +25,13 @@ function stripCommentsAndStrings(sql: string): string {
       continue;
     }
 
-    // Block comment: /* ... */
+    // Block comment: /* ... */ (fail-closed on MySQL executable conditional comments /*! ... */)
     if (ch === "/" && next === "*") {
+      if (sql[i + 2] === "!") {
+        throw new Error(
+          "Read-only SQL guard: MySQL conditional comments (/*! ... */) are not allowed.",
+        );
+      }
       i += 2;
       let closed = false;
       while (i < len) {
@@ -60,11 +65,22 @@ function stripCommentsAndStrings(sql: string): string {
       }
     }
 
-    // Single-quoted string literal ('...' with '' escape)
+    // Single-quoted string literal ('...' with '' escape; reject \' to prevent cross-dialect parser differentials)
     if (ch === "'") {
       i++;
       let closed = false;
       while (i < len) {
+        if (sql[i] === "\\") {
+          if (sql[i + 1] === "\\") {
+            i += 2;
+            continue;
+          }
+          if (sql[i + 1] === "'") {
+            throw new Error(
+              "Read-only SQL guard: backslash-escaped quote (\\') is not allowed; use standard SQL '' escaping or parameterized queries.",
+            );
+          }
+        }
         if (sql[i] === "'" && sql[i + 1] === "'") {
           i += 2;
           continue;
@@ -89,6 +105,17 @@ function stripCommentsAndStrings(sql: string): string {
       i++;
       let closed = false;
       while (i < len) {
+        if (quote === '"' && sql[i] === "\\") {
+          if (sql[i + 1] === "\\") {
+            i += 2;
+            continue;
+          }
+          if (sql[i + 1] === '"') {
+            throw new Error(
+              'Read-only SQL guard: backslash-escaped double quote (\\") is not allowed; use standard SQL quoting or parameterized queries.',
+            );
+          }
+        }
         if (sql[i] === quote && sql[i + 1] === quote) {
           i += 2;
           continue;

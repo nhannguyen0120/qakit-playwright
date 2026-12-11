@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { resolveSafePath } from "../src/security/path-guard.js";
 import { redactSecrets } from "../src/security/secret-redactor.js";
 import { assertReadOnlySql } from "../src/security/sql-guard.js";
+import { assertAllowedTargetUrl } from "../src/security/target-guard.js";
 
 describe("SqlGuard (assertReadOnlySql)", () => {
   it("allows single SELECT, WITH, and EXPLAIN statements", () => {
@@ -63,6 +64,33 @@ describe("SqlGuard (assertReadOnlySql)", () => {
     expect(() => assertReadOnlySql("SELECT 'unclosed")).toThrow(/unclosed/i);
     expect(() => assertReadOnlySql("SELECT /* unclosed")).toThrow(/unclosed/i);
   });
+
+  it("blocks backslash-escaped quote attacks across SQLite, Postgres, and MySQL while allowing valid paths and '' escapes", () => {
+    expect(() => assertReadOnlySql("SELECT 'a\\'' UNION DELETE FROM users --'")).toThrow(
+      /backslash-escaped quote/i,
+    );
+    expect(() => assertReadOnlySql("SELECT 'a\\'; DELETE FROM users --'")).toThrow(
+      /backslash-escaped quote/i,
+    );
+    expect(() => assertReadOnlySql("SELECT 'abc\\\\'; DELETE FROM users")).toThrow(
+      /multiple statements/i,
+    );
+    expect(() => assertReadOnlySql("SELECT 'unclosed\\'")).toThrow(/backslash-escaped quote/i);
+    expect(() => assertReadOnlySql("SELECT 'C:\\\\data\\\\file.txt'")).not.toThrow();
+    expect(() => assertReadOnlySql("SELECT 'O''Brien'")).not.toThrow();
+  });
+
+  it('blocks MySQL double-quoted backslash-escape (\\") and executable conditional comments (/*! ... */)', () => {
+    expect(() => assertReadOnlySql('SELECT "a\\"" INTO OUTFILE \'/tmp/out\' -- "')).toThrow(
+      /backslash-escaped double quote/i,
+    );
+    expect(() => assertReadOnlySql("SELECT 1 /*! INTO OUTFILE '/tmp/out' */")).toThrow(
+      /conditional comments/i,
+    );
+    expect(() => assertReadOnlySql("SELECT 1 /*!50000 UNION DELETE FROM users */")).toThrow(
+      /conditional comments/i,
+    );
+  });
 });
 
 describe("PathGuard (resolveSafePath)", () => {
@@ -116,5 +144,34 @@ describe("SecretRedactor (redactSecrets)", () => {
     );
     expect(envScrubbed.value).toBe("[REDACTED]");
     expect(envScrubbed.url).toBe("https://api.test?k=[REDACTED]");
+  });
+});
+
+describe("TargetUrlGuard (assertAllowedTargetUrl)", () => {
+  it("allows relative paths and same-origin URLs", () => {
+    expect(assertAllowedTargetUrl("/checkout", "http://127.0.0.1:4310")).toBe(
+      "http://127.0.0.1:4310/checkout",
+    );
+    expect(
+      assertAllowedTargetUrl("http://127.0.0.1:4310/api/orders", "http://127.0.0.1:4310"),
+    ).toBe("http://127.0.0.1:4310/api/orders");
+  });
+
+  it("blocks cross-origin URLs, protocol-relative bypasses, non-HTTP schemes, credentials, and control chars", () => {
+    expect(() =>
+      assertAllowedTargetUrl("https://evil.example/admin", "http://127.0.0.1:4310"),
+    ).toThrow(/outside allowed origin/i);
+    expect(() => assertAllowedTargetUrl("//evil.example/x", "http://127.0.0.1:4310")).toThrow(
+      /outside allowed origin/i,
+    );
+    expect(() => assertAllowedTargetUrl("file:///etc/passwd", "http://127.0.0.1:4310")).toThrow(
+      /http: or https:/i,
+    );
+    expect(() =>
+      assertAllowedTargetUrl("http://user:pass@127.0.0.1:4310/a", "http://127.0.0.1:4310"),
+    ).toThrow(/embedded credentials/i);
+    expect(() => assertAllowedTargetUrl("/bad\r\npath", "http://127.0.0.1:4310")).toThrow(
+      /control characters/i,
+    );
   });
 });

@@ -18,6 +18,7 @@ export interface ApiRequestOptions {
   body?: unknown;
   form?: Record<string, string | number | boolean>;
   timeoutMs?: number;
+  maxRedirects?: number;
 }
 
 export interface ApiAdapter {
@@ -156,10 +157,18 @@ export interface ActionContext {
   invoke(actionId: string, rawInput?: Record<string, unknown>): Promise<unknown>;
 }
 
+export type CapabilityId = "ui" | "api" | "db" | "mobile" | "perf" | "security" | "domain";
+
+export type ActionRiskLevel = "safe" | "active";
+
 export interface ActionDefinition<TInputSchema extends z.ZodType = z.ZodType, TOutput = unknown> {
   readonly id: string;
   readonly scope: "global" | (string & {});
   readonly description: string;
+  readonly capability?: CapabilityId;
+  readonly label?: string;
+  readonly riskLevel?: ActionRiskLevel;
+  readonly presets?: Readonly<Record<string, Record<string, unknown>>>;
   readonly inputSchema: TInputSchema;
   run(ctx: ActionContext, input: z.infer<TInputSchema>): Promise<TOutput>;
 }
@@ -167,6 +176,28 @@ export interface ActionDefinition<TInputSchema extends z.ZodType = z.ZodType, TO
 export interface ActionSchemaMetadata {
   readonly id: string;
   readonly scope: string;
+  readonly capability: CapabilityId;
+  readonly label: string;
+  readonly riskLevel: ActionRiskLevel;
   readonly description: string;
+  readonly presets?: Readonly<Record<string, Record<string, unknown>>>;
+  readonly defaultWith?: Readonly<Record<string, unknown>>;
   readonly jsonSchema: Record<string, unknown>;
+}
+
+export interface QakitPlugin {
+  readonly id: string;
+  readonly capability: CapabilityId;
+  readonly version: string;
+  readonly actions: readonly ActionDefinition[];
+}
+
+export interface DomainPack {
+  readonly domain: string;
+  readonly appId?: string;
+  readonly description?: string;
+  readonly capabilities?: readonly CapabilityId[];
+  readonly defaultWith?: Readonly<Record<string, Record<string, unknown>>>;
+  readonly presets?: Readonly<Record<string, Record<string, Record<string, unknown>>>>;
+  readonly actions?: readonly ActionDefinition[];
 }

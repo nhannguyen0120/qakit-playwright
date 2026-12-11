@@ -10,10 +10,17 @@ const LEVEL_WEIGHT: Record<LogLevel, number> = {
   silent: 100,
 };
 
+export type SystemLayer = "core" | "plugin" | "studio" | "mcp" | "cli";
+
 export interface LoggerContext {
+  readonly runId?: string;
+  readonly layer?: SystemLayer;
+  readonly capability?: string;
   readonly workerId?: string;
   readonly sessionId?: string;
   readonly appId?: string;
+  readonly actionId?: string;
+  readonly stepIndex?: number;
 }
 
 export interface LogEntry {
@@ -77,9 +84,19 @@ export class QakitLogger {
     };
 
     const tags: string[] = [level.toUpperCase()];
+    if (this.context.runId) tags.push(`run:${this.context.runId.slice(0, 8)}`);
+    if (this.context.layer) tags.push(this.context.layer);
+    if (this.context.capability) tags.push(`cap:${this.context.capability}`);
     if (this.context.workerId) tags.push(this.context.workerId);
     if (this.context.sessionId) tags.push(`sid:${this.context.sessionId.slice(0, 8)}`);
     if (this.context.appId) tags.push(this.context.appId);
+    if (this.context.actionId) {
+      tags.push(
+        this.context.stepIndex !== undefined
+          ? `#${this.context.stepIndex + 1}:${this.context.actionId}`
+          : this.context.actionId,
+      );
+    }
 
     const metaSuffix = safeMeta ? ` ${JSON.stringify(safeMeta)}` : "";
     const formattedLine = `${timestamp} [${tags.join(" | ")}] ${message}${metaSuffix}`;

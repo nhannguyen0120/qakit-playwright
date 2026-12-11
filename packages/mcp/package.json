@@ -1,8 +1,25 @@
 {
   "name": "@qakit/mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "description": "Domain-Aware MCP server (Stdio & Localhost HTTP) for qakit letting AI coding agents explore DOM, record YAML tests, and run deterministic Playwright suites.",
   "license": "Apache-2.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nhannguyen0120/qakit-playwright.git",
+    "directory": "packages/mcp"
+  },
+  "homepage": "https://github.com/nhannguyen0120/qakit-playwright#readme",
+  "bugs": {
+    "url": "https://github.com/nhannguyen0120/qakit-playwright/issues"
+  },
+  "keywords": ["mcp", "model-context-protocol", "playwright", "ai-agents", "qa-automation"],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -12,7 +29,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

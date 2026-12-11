@@ -36,6 +36,7 @@ export class PlaywrightApiAdapter implements ApiAdapter {
         data: options.body,
         form: options.form,
         timeout: options.timeoutMs,
+        maxRedirects: options.maxRedirects,
       });
 
       const rawText = await res.text();

@@ -7,9 +7,12 @@ import { promisify } from "node:util";
 import {
   addTestsToSuiteFile,
   assertReadOnlySql,
+  checkCommandAvailable,
   createWorkspaceFolder,
   deleteWorkspaceAsset,
   formatHtmlReport,
+  getPlaywrightExecutablePath,
+  inferActionCapability,
   type LoadedQakitRuntime,
   listWorkspaceAssets,
   loadDataModule,
@@ -157,6 +160,9 @@ export async function startStudioServer(
         res.writeHead(200, {
           "content-type": "text/html; charset=utf-8",
           "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer",
+          "content-security-policy":
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
         });
         res.end(renderStudioHtml());
         return;
@@ -255,6 +261,48 @@ export async function startStudioServer(
         } catch {
           sendJson(res, 404, { error: "Trace file not found." });
         }
+        return;
+      }
+
+      // --- Health ---
+      if (req.method === "GET" && pathname === "/api/health") {
+        let playwrightChromiumInstalled = false;
+        try {
+          const execPath = getPlaywrightExecutablePath("chromium");
+          if (execPath) {
+            await fs.access(execPath);
+            playwrightChromiumInstalled = true;
+          }
+        } catch {
+          playwrightChromiumInstalled = false;
+        }
+        const index = await listWorkspaceAssets(runtime.workspaceRoot);
+        const appValues = Object.values(runtime.config.apps);
+        const dbConfiguredCount = appValues.filter((cfg) =>
+          Boolean(cfg.db || cfg.createDbAdapter),
+        ).length;
+        const [k6Installed, nucleiInstalled, appiumInstalled] = await Promise.all([
+          checkCommandAvailable("k6"),
+          checkCommandAvailable("nuclei"),
+          checkCommandAvailable("appium"),
+        ]);
+        sendJson(res, 200, {
+          status: playwrightChromiumInstalled ? "ok" : "degraded",
+          nodeVersion: process.version,
+          playwrightChromiumInstalled,
+          appsCount: appValues.length,
+          dbConfiguredCount,
+          assets: {
+            tests: index.tests.length,
+            suites: index.suites.length,
+            dataFiles: index.dataFiles.length,
+          },
+          plugins: {
+            k6Installed,
+            nucleiInstalled,
+            appiumInstalled,
+          },
+        });
         return;
       }
 
@@ -445,7 +493,7 @@ export async function startStudioServer(
             passRate: overallTotal > 0 ? Math.round((overallPassed / overallTotal) * 100) : null,
           },
           suites,
-          recentRuns: records.slice(0, 8),
+          recentRuns: records.slice(0, 12),
         });
         return;
       }
@@ -755,19 +803,35 @@ export async function startStudioServer(
           description: cfg.description ?? "",
           context: cfg.context ?? {},
           db: cfg.db ?? null,
+          capabilities: cfg.capabilities ?? null,
+          domainPacks: runtime.registry.getDomainPacksForApp(id).map((p) => ({
+            domain: p.domain,
+            description: p.description ?? "",
+            capabilities: p.capabilities ?? [],
+            presetCount: Object.keys(p.presets ?? {}).length,
+          })),
           actionCount: runtime.registry.getForApp(id).length,
         }));
         const allActions = runtime.registry.getAll().map((a) => ({
           id: a.id,
           scope: a.scope,
           description: a.description,
+          capability: a.capability ?? inferActionCapability(a),
+          label: a.label ?? a.id,
+          riskLevel: a.riskLevel ?? "safe",
         }));
+        const [hasK6, hasNuclei, hasAppium] = await Promise.all([
+          checkCommandAvailable("k6"),
+          checkCommandAvailable("nuclei"),
+          checkCommandAvailable("appium"),
+        ]);
         sendJson(res, 200, {
           configPath: runtime.configPath,
           workspaceRoot: runtime.workspaceRoot,
           apps,
           environments: runtime.config.environments ?? {},
           actions: allActions,
+          plugins: { k6: hasK6, nuclei: hasNuclei, appium: hasAppium },
           rawConfig,
         });
         return;

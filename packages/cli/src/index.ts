@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type BrowserEngineName,
+  checkCommandAvailable,
   exportJsonSuiteJsonSchema,
   exportYamlTestCaseJsonSchema,
   formatConsoleReport,
@@ -41,7 +42,7 @@ export function createCliProgram(): Command {
     .description(
       "Keyword-driven Playwright + API + Read-Only DB testing framework & Domain-Aware MCP",
     )
-    .version("0.1.0");
+    .version("0.2.0");
 
   program
     .command("run <target>")
@@ -554,6 +555,15 @@ export const ${exportName} = defineAction({
           `[WARN] Config not loaded (${opts.config}): ${err instanceof Error ? err.message : String(err)}`,
         );
       }
+
+      const [k6Ok, nucleiOk, appiumOk] = await Promise.all([
+        checkCommandAvailable("k6"),
+        checkCommandAvailable("nuclei"),
+        checkCommandAvailable("appium"),
+      ]);
+      console.log(
+        `[INFO] Optional plugin binaries: k6=${k6Ok ? "available" : "not installed"}, nuclei=${nucleiOk ? "available" : "not installed"}, appium=${appiumOk ? "available" : "not installed"}`,
+      );
 
       if (hasFailure) {
         process.exitCode = 1;

@@ -1,8 +1,25 @@
 {
   "name": "@qakit/db-mysql",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "description": "Strictly read-only MySQL database adapter for qakit test assertions.",
   "license": "Apache-2.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nhannguyen0120/qakit-playwright.git",
+    "directory": "packages/db-mysql"
+  },
+  "homepage": "https://github.com/nhannguyen0120/qakit-playwright#readme",
+  "bugs": {
+    "url": "https://github.com/nhannguyen0120/qakit-playwright/issues"
+  },
+  "keywords": ["qakit", "mysql", "read-only", "database-testing", "qa-automation"],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -12,7 +29,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

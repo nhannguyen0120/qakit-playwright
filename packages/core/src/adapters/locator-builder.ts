@@ -18,7 +18,12 @@ export interface LocatorDescriptor {
     | "testId"
     | "css"
     | "xpath"
-    | "locator";
+    | "locator"
+    | "accessibilityId"
+    | "id"
+    | "className"
+    | "androidUiAutomator"
+    | "iosPredicate";
   readonly value: string;
   /** Role-specific accessible name filter (for `by: "role"`). */
   readonly name?: string;
@@ -57,6 +62,11 @@ const BaseLocatorDescriptorSchema = z.object({
     "css",
     "xpath",
     "locator",
+    "accessibilityId",
+    "id",
+    "className",
+    "androidUiAutomator",
+    "iosPredicate",
   ]),
   value: z.string().min(1),
   name: z.string().optional(),
@@ -117,6 +127,26 @@ export class LocatorBuilder {
     >,
   ): LocatorBuilder {
     return new LocatorBuilder({ by: "role", value: role, ...options });
+  }
+
+  static byAccessibilityId(value: string): LocatorBuilder {
+    return new LocatorBuilder({ by: "accessibilityId", value });
+  }
+
+  static byId(value: string): LocatorBuilder {
+    return new LocatorBuilder({ by: "id", value });
+  }
+
+  static byClassName(value: string): LocatorBuilder {
+    return new LocatorBuilder({ by: "className", value });
+  }
+
+  static byAndroidUiAutomator(value: string): LocatorBuilder {
+    return new LocatorBuilder({ by: "androidUiAutomator", value });
+  }
+
+  static byIosPredicate(value: string): LocatorBuilder {
+    return new LocatorBuilder({ by: "iosPredicate", value });
   }
 
   static byText(text: string, options?: { exact?: boolean }): LocatorBuilder {
@@ -240,6 +270,12 @@ function createBaseLocator(scope: LocatorScope, desc: LocatorDescriptor): Locato
       return scope.locator(desc.value.startsWith("xpath=") ? desc.value : `xpath=${desc.value}`);
     case "locator":
       return scope.locator(desc.value);
+    default:
+      throw new QakitError({
+        code: "VALIDATION_ERROR",
+        message: `Locator strategy "${desc.by}" is only supported on Mobile (Appium 2) targets, not Playwright Web UI.`,
+        hint: "Use role, label, placeholder, testId, text, css, or xpath for Playwright Web UI.",
+      });
   }
 }
 
@@ -328,6 +364,73 @@ export function resolvePlaywrightLocator(
   options: { defaultFirst?: boolean } = {},
 ): Locator {
   return resolveInputInScope(page, input, options);
+}
+
+function escapeXPathLiteral(value: string): string {
+  if (!value.includes("'")) return `'${value}'`;
+  if (!value.includes('"')) return `"${value}"`;
+  const parts = value.split("'").map((part) => `'${part}'`);
+  return `concat(${parts.join(', "\'", ')})`;
+}
+
+/**
+ * Resolves any unified `LocatorInput` into a standard Appium 2 W3C WebDriver `{ using, value }` locator.
+ */
+export function resolveAppiumLocator(input: LocatorInput): { using: string; value: string } {
+  if (typeof input === "string") {
+    const trimmed = input.trim();
+    if (!trimmed) {
+      throw new QakitError({
+        code: "VALIDATION_ERROR",
+        message: "Mobile locator selector string cannot be empty.",
+        hint: 'Provide an accessibility ID (e.g. "~login-btn"), XPath, or a LocatorDescriptor object.',
+      });
+    }
+    if (trimmed.startsWith("~")) {
+      return { using: "accessibility id", value: trimmed.slice(1) };
+    }
+    if (trimmed.startsWith("//") || trimmed.startsWith("(//")) {
+      return { using: "xpath", value: trimmed };
+    }
+    return { using: "accessibility id", value: trimmed };
+  }
+
+  if (!input.value.trim()) {
+    throw new QakitError({
+      code: "VALIDATION_ERROR",
+      message: "Mobile locator value cannot be empty.",
+      hint: "Provide a non-empty locator value.",
+    });
+  }
+
+  switch (input.by) {
+    case "accessibilityId":
+    case "testId":
+      return { using: "accessibility id", value: input.value };
+    case "id":
+      return { using: "id", value: input.value };
+    case "xpath":
+      return { using: "xpath", value: input.value };
+    case "className":
+      return { using: "class name", value: input.value };
+    case "androidUiAutomator":
+      return { using: "-android uiautomator", value: input.value };
+    case "iosPredicate":
+      return { using: "-ios predicate string", value: input.value };
+    case "text": {
+      const lit = escapeXPathLiteral(input.value);
+      const expr = input.exact
+        ? `//*[@text=${lit} or @label=${lit} or @name=${lit}]`
+        : `//*[contains(@text,${lit}) or contains(@label,${lit}) or contains(@name,${lit})]`;
+      return { using: "xpath", value: expr };
+    }
+    default:
+      throw new QakitError({
+        code: "VALIDATION_ERROR",
+        message: `Locator strategy "${input.by}" is only supported on Web (Playwright), not Mobile (Appium 2).`,
+        hint: "Use accessibilityId, testId, id, text, xpath, className, androidUiAutomator, or iosPredicate for Mobile.",
+      });
+  }
 }
 
 /**

@@ -17,6 +17,7 @@ import {
   loadYamlTestAsset,
   moveOrRenameWorkspaceAsset,
   parseJsonTestSuite,
+  QakitLogger,
   redactSecrets,
   resolveSafePath,
   runTestAssetFile,
@@ -77,8 +78,9 @@ export function createQakitMcpServer(
 } {
   const server = new McpServer({
     name: "qakit-mcp",
-    version: "0.1.0",
+    version: "0.2.0",
   });
+  const mcpLogger = new QakitLogger("info", { layer: "mcp" });
   const sessions = sharedSessions ?? new McpSessionStore(runtime);
 
   // =========================================================================
@@ -97,6 +99,11 @@ export function createQakitMcpServer(
         baseUrl: cfg.baseUrl,
         description: cfg.description ?? "",
         hasReadOnlyDb: Boolean(cfg.db || cfg.createDbAdapter),
+        capabilities: cfg.capabilities ?? null,
+        domainPacks: runtime.registry.getDomainPacksForApp(appId).map((p) => ({
+          domain: p.domain,
+          description: p.description ?? "",
+        })),
       }));
       return jsonResult({
         workspaceRoot: runtime.workspaceRoot,
@@ -767,6 +774,7 @@ export function createQakitMcpServer(
         throw new Error('Provide "targetPath" (or "relativePath") to run_test.');
       }
       const safeTarget = resolveSafePath(runtime.workspaceRoot, resolvedTarget);
+      mcpLogger.info("Executing run_test via MCP", { targetPath: resolvedTarget });
       const commonOpts = {
         env,
         trace: trace ?? "retain-on-failure",

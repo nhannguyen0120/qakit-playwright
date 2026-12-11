@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>qakit — Open-Source Playwright Visual Studio &amp; YAML Runner</title>
+  <meta name="description" content="Author Web UI, API, and read-only SQL tests visually or in YAML. Run on Playwright with Allure 3, Trace Viewer, and MCP — free and local-first." />
+  <link rel="canonical" href="https://qakit.dev/" />
+
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="qakit — Open-Source Playwright Visual Studio &amp; YAML Runner" />
+  <meta property="og:description" content="Author Web UI, API, and read-only SQL tests visually or in YAML. Run on Playwright with Allure 3, Trace Viewer, and MCP — free and local-first." />
+  <meta property="og:url" content="https://qakit.dev/" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="qakit — Open-Source Playwright Visual Studio &amp; YAML Runner" />
+  <meta name="twitter:description" content="Local-first Playwright Studio + Git-native YAML for Web UI, HTTP API, and read-only SQL testing. Apache-2.0 open source." />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "qakit",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "Windows, macOS, Linux",
+    "softwareVersion": "0.2.0",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "description": "Open-source, local-first Playwright testing platform unifying Web UI, HTTP API, and read-only SQL database workflows with a Visual Studio, declarative multi-case YAML, Allure 3, Trace Viewer, and Domain-Aware MCP.",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "How does qakit compare to Katalon Studio?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "qakit gives QA teams a visual test builder, Playwright Codegen recorder, data tables, and Allure 3 reports without per-seat license fees or paid CI runtime engines. All tests are stored as clean YAML and JSON files in your Git repository under Apache-2.0."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Can AI agents modify or delete database records through qakit MCP?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. Every qakit database adapter (SQLite, PostgreSQL, MySQL) and MCP database tool enforces dual-layer read-only SQL validation plus database-level read-only transactions, blocking INSERT, UPDATE, DELETE, and DDL statements by default."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Do qakit tests spend LLM tokens when running in CI/CD?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. AI coding agents use qakit MCP locally to explore the app and generate verified YAML tests and test data. Once committed to Git, CI pipelines execute standard deterministic Playwright runs at zero LLM token cost."
+        }
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #fafaf9;
+      --surface: #ffffff;
+      --surface-alt: #f4f4f5;
+      --border: #e4e4e7;
+      --ink: #18181b;
+      --muted: #52525b;
+      --accent: #047857;
+      --accent-hover: #065f46;
+      --accent-soft: #ecfdf5;
+      --code-bg: #18181b;
+      --code-fg: #f4f4f5;
+      --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    .container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+    header.site-head {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(250, 250, 249, 0.92);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      height: 60px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .logo {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+      color: var(--ink);
+      text-decoration: none;
+    }
+    .logo-mark {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      background: var(--accent);
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    nav.top-links { display: flex; align-items: center; gap: 22px; font-size: 14px; }
+    nav.top-links a { color: var(--muted); text-decoration: none; font-weight: 500; }
+    nav.top-links a:hover { color: var(--ink); }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 7px;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+    .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn:hover { border-color: var(--accent); }
+    .hero { padding: 64px 0 56px; border-bottom: 1px solid var(--border); }
+    .hero-grid { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 40px; align-items: center; }
+    h1 {
+      margin: 0 0 16px;
+      font-size: clamp(30px, 4.2vw, 44px);
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+    }
+    .lead { margin: 0 0 24px; font-size: 17px; color: var(--muted); max-width: 56ch; }
+    .cta-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+    .meta-strip { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+    .code-card {
+      background: var(--code-bg);
+      color: var(--code-fg);
+      border-radius: 10px;
+      border: 1px solid #27272a;
+      overflow: hidden;
+    }
+    .code-head {
+      padding: 10px 14px;
+      border-bottom: 1px solid #27272a;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #a1a1aa;
+      display: flex;
+      justify-content: space-between;
+    }
+    pre.code-body {
+      margin: 0;
+      padding: 16px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.6;
+      overflow-x: auto;
+    }
+    section.block { padding: 56px 0; border-bottom: 1px solid var(--border); }
+    h2 { margin: 0 0 10px; font-size: 26px; letter-spacing: -0.02em; }
+    .sub { margin: 0 0 28px; color: var(--muted); font-size: 15px; max-width: 65ch; }
+    .split-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; align-items: start; }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 22px;
+    }
+    .panel h3 { margin: 0 0 8px; font-size: 16px; }
+    .panel p { margin: 0; font-size: 14px; color: var(--muted); }
+    .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 720px; }
+    th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { background: var(--surface-alt); font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    tr.highlight td { background: var(--accent-soft); font-weight: 500; }
+    .faq-list { display: grid; gap: 14px; }
+    details.faq {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px 18px;
+    }
+    details.faq summary { font-weight: 600; cursor: pointer; font-size: 15px; }
+    details.faq p { margin: 10px 0 0; font-size: 14px; color: var(--muted); }
+    footer.site-foot { padding: 36px 0; font-size: 13px; color: var(--muted); }
+    .foot-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+    @media (max-width: 860px) {
+      .hero-grid, .split-2 { grid-template-columns: 1fr; }
+      nav.top-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-head">
+    <div class="container nav-inner">
+      <a class="logo" href="#top">
+        <span class="logo-mark" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+        </span>
+        <span>qakit</span>
+      </a>
+      <nav class="top-links" aria-label="Primary">
+        <a href="#workflow">Workflow</a>
+        <a href="#compare">Compare</a>
+        <a href="#quickstart">Quickstart</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <a class="btn primary" href="#quickstart">Start in 60s</a>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <h1>Local-first Playwright testing for QA teams and AI agents</h1>
+          <p class="lead">
+            Author Web UI, HTTP API, and read-only SQL database tests visually or in Git-native YAML.
+            Execute deterministically on Playwright with Official Allure 3 reports, embedded Trace Viewer, and a Domain-Aware MCP server — Apache-2.0 open source.
+          </p>
+          <div class="cta-row">
+            <a class="btn primary" href="#quickstart">Run Local Studio</a>
+            <a class="btn" href="#compare">Compare vs Katalon &amp; Playwright</a>
+          </div>
+          <div class="meta-strip">
+            <span>Apache-2.0 License</span>
+            <span>$0 Seat &amp; CI Runtime Fees</span>
+            <span>Chromium · Firefox · WebKit</span>
+            <span>SQLite · PostgreSQL · MySQL (Read-Only)</span>
+          </div>
+        </div>
+
+        <div class="code-card" aria-label="Multi-layer YAML test example">
+          <div class="code-head">
+            <span>tests/checkout.yaml</span>
+            <span>UI + API + Read-Only SQL</span>
+          </div>
+          <pre class="code-body">name: "Checkout &amp; Order Verification"
+app: "storefront"
+data: "../data/checkout.data.ts"
+steps:
+  - action: "ui.goto"
+    with: { url: "/checkout" }
+  - action: "ui.fill"
+    with:
+      selector: { by: "label", value: "Email" }
+      value: "$data.customer.email"
+  - action: "ui.click"
+    with:
+      selector: { by: "role", value: "button", name: "Place Order" }
+  - action: "db.queryOne"
+    with:
+      sql: "SELECT status FROM orders WHERE email = ?"
+      params: ["$data.customer.email"]
+    saveAs: "orderRow"</pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="workflow">
+      <div class="container">
+        <h2>One workflow across manual QA, SDETs, and AI coding agents</h2>
+        <p class="sub">
+          qakit enforces a strict 3-layer separation: a headless Playwright-native core engine, a local zero-build Visual Studio + MCP interface, and declarative test assets stored directly in your Git repository.
+        </p>
+        <div class="split-2">
+          <div class="panel">
+            <h3>Local Visual Studio (8 Focused Views)</h3>
+            <p>
+              Organize multi-case YAML assets in a folder tree, build steps with inline <code>$data</code>/<code>$vars</code>/<code>$env</code> pickers, record live flows via Playwright Codegen, inspect read-only SQL tables, and triage failures with embedded Playwright Trace Viewer, Official Allure 3, and 1-click Markdown bug summaries.
+            </p>
+          </div>
+          <div class="panel">
+            <h3>Deterministic CI, AI-Assisted Authoring (MCP)</h3>
+            <p>
+              Connect Cursor, Claude Code, or Antigravity to <code>@qakit/mcp</code> (Stdio or Localhost HTTP). Agents inspect accessibility snapshots, execute verified steps, and save YAML + <code>$data</code> files locally — while your CI pipeline runs plain Playwright at zero LLM token cost.
+            </p>
+          </div>
+        </div>
+        <figure style="margin:28px 0 0;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden">
+          <img src="./assets/studio-dashboard.png" alt="qakit Local Visual Studio Dashboard showing Workspace Health, Quickstart, KPIs, and Recent Execution Trend" width="1280" height="800" loading="lazy" style="display:block;width:100%;height:auto" />
+          <figcaption style="padding:10px 16px;font-size:13px;color:var(--muted);border-top:1px solid var(--border)">
+            Live capture of qakit Studio v0.2.0 (Graphite Dark theme) running on the multi-app e-commerce demo workspace.
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="block" id="compare">
+      <div class="container">
+        <h2>How qakit compares to existing testing platforms</h2>
+        <p class="sub">
+          Honest trade-offs against the five tools QA teams evaluate most often. Choose qakit when you need web, API, and read-only SQL automation without enterprise seat taxes or cloud vendor lock-in.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Platform</th>
+                <th>Authoring Model</th>
+                <th>UI + API + Read-Only DB</th>
+                <th>CI &amp; Parallel Cost</th>
+                <th>AI Agent MCP</th>
+                <th>Data Privacy</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="highlight">
+                <td><strong>qakit (Apache-2.0)</strong></td>
+                <td>Visual Studio + Multi-Case YAML + TS Actions</td>
+                <td>Built-in (Playwright + SQLite/PG/MySQL)</td>
+                <td>$0 (unlimited local &amp; CI workers)</td>
+                <td>26 domain-scoped tools (Stdio + HTTP)</td>
+                <td>100% local-first</td>
+              </tr>
+              <tr>
+                <td><strong>Katalon Studio</strong></td>
+                <td>Desktop IDE + Groovy / Proprietary repo</td>
+                <td>Built-in</td>
+                <td>Paid seats + separate KRE CI license</td>
+                <td>Commercial add-on</td>
+                <td>Desktop + TestOps cloud</td>
+              </tr>
+              <tr>
+                <td><strong>Robot Framework + Browser</strong></td>
+                <td>Tabular <code>.robot</code> text (Python + Node)</td>
+                <td>Via external Python libraries</td>
+                <td>$0 (requires Pabot for parallel)</td>
+                <td>Community plugins</td>
+                <td>Local-first</td>
+              </tr>
+              <tr>
+                <td><strong>Playwright Test</strong></td>
+                <td>Code-first TypeScript / JS / Python</td>
+                <td>UI + API (DB requires custom code)</td>
+                <td>$0</td>
+                <td>Low-level browser MCP only</td>
+                <td>Local-first</td>
+              </tr>
+              <tr>
+                <td><strong>Maestro</strong></td>
+                <td>Declarative YAML (Mobile-first)</td>
+                <td>Mobile + basic Web (no SQL)</td>
+                <td>Local free; Cloud $125–$250/slot</td>
+                <td>Available</td>
+                <td>Local or Maestro Cloud</td>
+              </tr>
+              <tr>
+                <td><strong>Cloud Low-Code SaaS (BugBug / Octomind / Testim)</strong></td>
+                <td>Hosted recorder / AI generator</td>
+                <td>Web UI focused</td>
+                <td>$89–$589+/mo + parallel/run caps</td>
+                <td>Proprietary cloud AI</td>
+                <td>Third-party cloud</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="quickstart">
+      <div class="container">
+        <h2>Run the multi-app demo in 60 seconds</h2>
+        <p class="sub">Requires Node.js 22.5+ and pnpm. Zero cloud accounts, zero API keys required.</p>
+        <div class="code-card">
+          <div class="code-head">
+            <span>Terminal</span>
+            <span>Local Quickstart</span>
+          </div>
+          <pre class="code-body"># 1. Install dependencies &amp; Chromium
+pnpm install
+npx playwright install chromium
+
+# 2. Build and run the multi-app E2E demo (Storefront UI + API + SQLite + Admin UI)
+pnpm build
+pnpm --filter @qakit/example-multi-app-demo demo
+
+# 3. Launch Local Visual Studio on http://127.0.0.1:4320
+node packages/cli/dist/index.js studio --config examples/multi-app-demo/qakit.config.ts --port 4320</pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="faq">
+      <div class="container">
+        <h2>Frequently asked questions</h2>
+        <p class="sub">Direct answers to the security, migration, and CI questions QA leads ask first.</p>
+        <div class="faq-list">
+          <details class="faq" open>
+            <summary>How does qakit compare to Katalon Studio?</summary>
+            <p>qakit gives QA teams a visual test builder, Playwright Codegen recorder, data tables, and Allure 3 reports without per-seat license fees or paid CI runtime engines. All tests are stored as clean YAML and JSON files in your Git repository under Apache-2.0.</p>
+          </details>
+          <details class="faq">
+            <summary>Can AI agents modify or delete database records through qakit MCP?</summary>
+            <p>No. Every qakit database adapter (SQLite, PostgreSQL, MySQL) and MCP database tool enforces dual-layer read-only SQL validation plus database-level read-only transactions, blocking INSERT, UPDATE, DELETE, and DDL statements by default.</p>
+          </details>
+          <details class="faq">
+            <summary>Do qakit tests spend LLM tokens when running in CI/CD?</summary>
+            <p>No. AI coding agents use qakit MCP locally to explore the app and generate verified YAML tests and test data. Once committed to Git, CI pipelines execute standard deterministic Playwright runs at zero LLM token cost.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-foot">
+    <div class="container foot-row">
+      <span>qakit — Open-source Playwright testing platform (Apache-2.0)</span>
+      <span>Built for QA Engineers, SDETs, and AI-assisted teams.</span>
+    </div>
+  </footer>
+</body>
+</html>

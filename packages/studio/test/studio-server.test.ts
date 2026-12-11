@@ -341,5 +341,39 @@ describe("@qakit/studio Local Server Bridge", () => {
       tree: { tests: Array<{ name: string; kind: string }> };
     };
     expect(filesTree.tree.tests.some((n) => n.kind === "folder" && n.name === "tests")).toBe(true);
+
+    // 12. Workspace Health endpoint (/api/health) & strict CSP headers on GET /
+    const rootRes = await fetch(`${studio.url}/`);
+    expect(rootRes.status).toBe(200);
+    expect(rootRes.headers.get("content-security-policy")).toContain("default-src 'self'");
+    expect(rootRes.headers.get("referrer-policy")).toBe("no-referrer");
+    const rootHtml = await rootRes.text();
+    expect(rootHtml).toContain('id="btn-run-opts"');
+    expect(rootHtml).toContain('id="dialog-backdrop"');
+    expect(rootHtml).toContain("btn-copy-md-summary");
+    expect(rootHtml).toContain("tc-valid-badge");
+    expect(rootHtml).not.toMatch(/\b(?:window\.)?(?:prompt|confirm)\s*\(/);
+
+    const healthRes = await fetch(`${studio.url}/api/health`);
+    expect(healthRes.status).toBe(200);
+    const health = (await healthRes.json()) as {
+      status: string;
+      nodeVersion: string;
+      playwrightChromiumInstalled: boolean;
+      appsCount: number;
+      dbConfiguredCount: number;
+      assets: { tests: number; suites: number; dataFiles: number };
+      plugins: { k6Installed: boolean; nucleiInstalled: boolean; appiumInstalled: boolean };
+    };
+    expect(["ok", "degraded"]).toContain(health.status);
+    expect(health.nodeVersion).toBe(process.version);
+    expect(typeof health.playwrightChromiumInstalled).toBe("boolean");
+    expect(typeof health.plugins.k6Installed).toBe("boolean");
+    expect(typeof health.plugins.nucleiInstalled).toBe("boolean");
+    expect(typeof health.plugins.appiumInstalled).toBe("boolean");
+    expect(health.appsCount).toBe(2);
+    expect(health.dbConfiguredCount).toBe(0);
+    expect(health.assets.tests).toBeGreaterThanOrEqual(1);
+    expect(health.assets.suites).toBeGreaterThanOrEqual(1);
   });
 });

@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import type { Browser } from "playwright";
-import type { ActionContext, DbAdapter, UiAdapter } from "../actions/types.js";
+import { inferActionCapability } from "../actions/registry.js";
+import type { ActionContext, CapabilityId, DbAdapter, UiAdapter } from "../actions/types.js";
 import { PlaywrightApiAdapter } from "../adapters/api-adapter.js";
 import {
   type BrowserEngineName,
@@ -24,6 +25,7 @@ export interface StepResult {
   readonly index: number;
   readonly name?: string;
   readonly action: string;
+  readonly capability?: CapabilityId;
   readonly phase?: "beforeSteps" | "steps" | "afterSteps";
   readonly status: "passed" | "failed";
   readonly startedAt?: number;
@@ -46,6 +48,7 @@ export interface TestRunResult {
   readonly filePath: string;
   readonly workerId: string;
   readonly sessionId: string;
+  readonly runId?: string;
   readonly status: "passed" | "failed";
   readonly startedAt?: number;
   readonly durationMs: number;
@@ -62,6 +65,7 @@ export interface RunTestOptions {
   readonly browserType?: BrowserEngineName;
   readonly workerId?: string;
   readonly sessionId?: string;
+  readonly runId?: string;
   readonly logger?: QakitLogger;
   readonly screenshotOnFailure?: boolean;
   /** Capture a screenshot after every UI step for detailed visual step evidence. */
@@ -101,7 +105,10 @@ export async function runTestCase(
   const startedAt = Date.now();
   const workerId = options.workerId ?? "worker-1";
   const sessionId = options.sessionId ?? crypto.randomUUID();
+  const runId = options.runId ?? crypto.randomUUID();
   const logger = (options.logger ?? new QakitLogger("silent")).child({
+    runId,
+    layer: "core",
     workerId,
     sessionId,
     appId: testCase.app,
@@ -124,6 +131,7 @@ export async function runTestCase(
   logger.info(`Starting test "${testCase.name}"`, { filePath, env: options.env ?? "default" });
   options.onEvent?.({
     type: "test:start",
+    runId,
     name: testCase.name,
     app: testCase.app,
     filePath,
@@ -163,12 +171,12 @@ export async function runTestCase(
   let screenshotPath: string | undefined;
   let tracePath: string | undefined;
 
-  const createCtx = (): ActionContext => ({
+  const createCtx = (stepLogger: QakitLogger = logger): ActionContext => ({
     appId: testCase.app,
     baseUrl: appCfg.baseUrl,
     workerId,
     sessionId,
-    logger,
+    logger: stepLogger,
     ui,
     api,
     db,
@@ -182,8 +190,16 @@ export async function runTestCase(
     rawInput: Record<string, unknown> = {},
   ): Promise<unknown> => {
     const actionDef = runtime.registry.resolve(testCase.app, actionId);
-    const parsedInput = actionDef.inputSchema.parse(rawInput);
-    return actionDef.run(createCtx(), parsedInput);
+    const defaultWith = runtime.registry.getDefaultWith(testCase.app, actionId);
+    const mergedInput = defaultWith ? { ...defaultWith, ...rawInput } : rawInput;
+    const parsedInput = actionDef.inputSchema.parse(mergedInput);
+    const cap = inferActionCapability(actionDef);
+    const childLogger = logger.child({
+      layer: cap === "domain" || actionDef.scope !== "global" ? "plugin" : "core",
+      capability: cap,
+      actionId,
+    });
+    return actionDef.run(createCtx(childLogger), parsedInput);
   };
 
   const traceMode: TraceMode = options.trace ?? "off";
@@ -202,19 +218,29 @@ export async function runTestCase(
       const stepStart = Date.now();
       let resolvedInput: Record<string, unknown> = {};
 
+      let stepCapability: CapabilityId | undefined;
+      try {
+        const actionDef = runtime.registry.resolve(testCase.app, step.action);
+        stepCapability = inferActionCapability(actionDef);
+      } catch {
+        // Resolved & reported inside try block
+      }
+
       options.onEvent?.({
         type: "step:start",
+        runId,
         testName: testCase.name,
         workerId,
         sessionId,
         stepIndex: i,
         action: step.action,
+        capability: stepCapability,
         phase,
       });
 
       try {
         const location = { filePath, stepIndex: i, actionId: step.action };
-        resolvedInput = resolveTemplateValue(
+        const rawResolved = resolveTemplateValue(
           step.with ?? {},
           {
             data,
@@ -228,6 +254,10 @@ export async function runTestCase(
         ) as Record<string, unknown>;
 
         const actionDef = runtime.registry.resolve(testCase.app, step.action);
+        stepCapability = inferActionCapability(actionDef);
+        const domainDefaults = runtime.registry.getDefaultWith(testCase.app, step.action);
+        resolvedInput = domainDefaults ? { ...domainDefaults, ...rawResolved } : rawResolved;
+
         const validation = actionDef.inputSchema.safeParse(resolvedInput);
         if (!validation.success) {
           const issues = validation.error.issues
@@ -245,10 +275,16 @@ export async function runTestCase(
           });
         }
 
-        logger.debug(`${phase} #${i + 1} ${step.action}`, {
+        const stepLogger = logger.child({
+          layer: stepCapability === "domain" || actionDef.scope !== "global" ? "plugin" : "core",
+          capability: stepCapability,
+          actionId: step.action,
+          stepIndex: i,
+        });
+        stepLogger.debug(`${phase} #${i + 1} ${step.action}`, {
           input: redactSecrets(resolvedInput, collectedEnvSecrets),
         });
-        const output = await actionDef.run(createCtx(), validation.data);
+        const output = await actionDef.run(createCtx(stepLogger), validation.data);
         if (step.saveAs) {
           vars[step.saveAs] = output;
         }
@@ -269,6 +305,7 @@ export async function runTestCase(
           index: i,
           name: step.name,
           action: step.action,
+          capability: stepCapability,
           phase,
           status: "passed",
           startedAt: stepStart,
@@ -280,9 +317,11 @@ export async function runTestCase(
         collector.push(stepRes);
         options.onEvent?.({
           type: "step:end",
+          runId,
           testName: testCase.name,
           workerId,
           sessionId,
+          capability: stepCapability,
           phase,
           step: stepRes,
         });
@@ -313,6 +352,7 @@ export async function runTestCase(
           index: i,
           name: step.name,
           action: step.action,
+          capability: stepCapability,
           phase,
           status: "failed",
           startedAt: stepStart,
@@ -324,9 +364,11 @@ export async function runTestCase(
         collector.push(stepRes);
         options.onEvent?.({
           type: "step:end",
+          runId,
           testName: testCase.name,
           workerId,
           sessionId,
+          capability: stepCapability,
           phase,
           step: stepRes,
         });
@@ -429,6 +471,7 @@ export async function runTestCase(
     filePath,
     workerId,
     sessionId,
+    runId,
     status: overallStatus,
     startedAt,
     durationMs: totalMs,

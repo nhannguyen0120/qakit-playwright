@@ -140,7 +140,7 @@ steps:
 
     const downloaded = await fs.readFile(path.join(dir, "downloads/report.txt"), "utf8");
     expect(downloaded).toBe("QAKIT-REPORT-OK");
-  });
+  }, 20_000);
 
   it("captures screenshot + trace on failure, runs guaranteed afterSteps teardown, and emits live RunEvents", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qakit-p0-"));

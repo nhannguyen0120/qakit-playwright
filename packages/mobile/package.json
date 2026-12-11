@@ -1,0 +1,44 @@
+{
+  "name": "@qakit/mobile",
+  "version": "0.2.0",
+  "description": "Optional mobile app testing plugin for qakit using the Appium 2 W3C WebDriver protocol (Android UiAutomator2 & iOS XCUITest).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nhannguyen0120/qakit-playwright.git",
+    "directory": "packages/mobile"
+  },
+  "homepage": "https://github.com/nhannguyen0120/qakit-playwright#readme",
+  "bugs": {
+    "url": "https://github.com/nhannguyen0120/qakit-playwright/issues"
+  },
+  "keywords": ["qakit", "mobile-testing", "appium", "android", "ios", "webdriver", "qa-automation"],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --testTimeout=20000"
+  },
+  "dependencies": {
+    "@qakit/core": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}

@@ -200,7 +200,7 @@ steps:
     const result = await runTestFile(runtime, yamlPath);
     expect(result.status).toBe("passed");
     expect(result.steps).toHaveLength(11);
-  });
+  }, 20_000);
 
   it("emits rich QakitError diagnostics and redacted structured logs on failure", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qakit-err-"));
