@@ -3,28 +3,29 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>qakit — Open-Source Playwright Visual Studio &amp; YAML Runner</title>
-  <meta name="description" content="Author Web UI, API, and read-only SQL tests visually or in YAML. Run on Playwright with Allure 3, Trace Viewer, and MCP — free and local-first." />
-  <link rel="canonical" href="https://qakit.dev/" />
+  <title>qakit-pw — Open-Source 6-Pillar Playwright Studio &amp; YAML Runner</title>
+  <meta name="description" content="Author Web UI, API, 7 Read-Only DBs, Mobile, Performance, and Security tests visually or in YAML. Run on Playwright with Allure 3, SARIF, Trace Viewer, and MCP." />
+  <link rel="canonical" href="https://nhannguyen0120.github.io/qakit-playwright/" />
 
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="qakit — Open-Source Playwright Visual Studio &amp; YAML Runner" />
-  <meta property="og:description" content="Author Web UI, API, and read-only SQL tests visually or in YAML. Run on Playwright with Allure 3, Trace Viewer, and MCP — free and local-first." />
-  <meta property="og:url" content="https://qakit.dev/" />
+  <meta property="og:title" content="qakit-pw — Open-Source 6-Pillar Playwright Studio &amp; YAML Runner" />
+  <meta property="og:description" content="Author Web UI, API, 7 Read-Only DBs, Mobile, Performance, and Security tests visually or in YAML. Run on Playwright with Allure 3, SARIF, and MCP — free and local-first." />
+  <meta property="og:url" content="https://nhannguyen0120.github.io/qakit-playwright/" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="qakit — Open-Source Playwright Visual Studio &amp; YAML Runner" />
-  <meta name="twitter:description" content="Local-first Playwright Studio + Git-native YAML for Web UI, HTTP API, and read-only SQL testing. Apache-2.0 open source." />
+  <meta name="twitter:title" content="qakit-pw — Open-Source 6-Pillar Playwright Studio &amp; YAML Runner" />
+  <meta name="twitter:description" content="Local-first Playwright Studio + Git-native YAML for Web, API, 7 Read-Only DBs, Mobile, Perf &amp; Security. Apache-2.0 open source." />
 
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
-    "name": "qakit",
+    "name": "qakit-pw",
+    "url": "https://nhannguyen0120.github.io/qakit-playwright/",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Windows, macOS, Linux",
     "softwareVersion": "0.2.0",
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
-    "description": "Open-source, local-first Playwright testing platform unifying Web UI, HTTP API, and read-only SQL database workflows with a Visual Studio, declarative multi-case YAML, Allure 3, Trace Viewer, and Domain-Aware MCP.",
+    "description": "Open-source, local-first Playwright testing platform unifying Web UI, HTTP API, 7 Read-Only DBs (SQLite, PostgreSQL, MySQL, MariaDB, MSSQL, Oracle Thin, MongoDB), Mobile (Appium 2), Performance (Core Web Vitals, k6, Lighthouse), and Security (OWASP, Auth/Exposure, Nuclei, SARIF 2.1.0) with Visual Studio, Allure 3, and Domain-Aware MCP.",
     "offers": {
       "@type": "Offer",
       "price": "0",
@@ -50,7 +51,7 @@
         "name": "Can AI agents modify or delete database records through qakit MCP?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "No. Every qakit database adapter (SQLite, PostgreSQL, MySQL) and MCP database tool enforces dual-layer read-only SQL validation plus database-level read-only transactions, blocking INSERT, UPDATE, DELETE, and DDL statements by default."
+          "text": "No. Every qakit database adapter (SQLite, PostgreSQL, MySQL, MariaDB, MSSQL, Oracle Thin, MongoDB) and MCP database tool enforces read-only query validation plus database-level read-only transactions and row/timeout caps, blocking destructive operations by default."
         }
       },
       {
@@ -250,8 +251,8 @@
           <div class="meta-strip">
             <span>Apache-2.0 License</span>
             <span>$0 Seat &amp; CI Runtime Fees</span>
-            <span>Chromium · Firefox · WebKit</span>
-            <span>SQLite · PostgreSQL · MySQL (Read-Only)</span>
+            <span>Web · API · Mobile · Perf · Security</span>
+            <span>7 Read-Only DBs (SQLite, PG, MySQL/MariaDB, MSSQL, Oracle, MongoDB)</span>
           </div>
         </div>
 
@@ -298,16 +299,30 @@ steps:
           <div class="panel">
             <h3>Deterministic CI, AI-Assisted Authoring (MCP)</h3>
             <p>
-              Connect Cursor, Claude Code, or Antigravity to <code>@qakit/mcp</code> (Stdio or Localhost HTTP). Agents inspect accessibility snapshots, execute verified steps, and save YAML + <code>$data</code> files locally — while your CI pipeline runs plain Playwright at zero LLM token cost.
+              Connect Cursor, Claude Code, or Antigravity to <code>@qakit-pw/mcp</code> (Stdio or Localhost HTTP). Agents inspect accessibility snapshots, execute verified steps, and save YAML + <code>$data</code> files locally — while your CI pipeline runs plain Playwright at zero LLM token cost.
             </p>
           </div>
         </div>
         <figure style="margin:28px 0 0;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden">
-          <img src="./assets/studio-dashboard.png" alt="qakit Local Visual Studio Dashboard showing Workspace Health, Quickstart, KPIs, and Recent Execution Trend" width="1280" height="800" loading="lazy" style="display:block;width:100%;height:auto" />
+          <img src="./assets/studio-dashboard.png" alt="qakit Studio Dashboard showing Workspace Health, Quickstart, KPIs, and Recent Execution Trend" width="1280" height="800" loading="lazy" style="display:block;width:100%;height:auto" />
           <figcaption style="padding:10px 16px;font-size:13px;color:var(--muted);border-top:1px solid var(--border)">
             Live capture of qakit Studio v0.2.0 (Graphite Dark theme) running on the multi-app e-commerce demo workspace.
           </figcaption>
         </figure>
+        <div class="split-2" style="margin-top:20px">
+          <figure style="margin:0;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden">
+            <img src="./assets/studio-testcase-unified.png" alt="qakit Studio Test Case Editor with Capability Filters and 1-Click Presets" width="1440" height="900" loading="lazy" style="display:block;width:100%;height:auto" />
+            <figcaption style="padding:10px 14px;font-size:12.5px;color:var(--muted);border-top:1px solid var(--border)">
+              Capability filter pills &amp; 1-click Domain Pack Presets on Step Cards.
+            </figcaption>
+          </figure>
+          <figure style="margin:0;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden">
+            <img src="./assets/studio-locator-builder.png" alt="qakit Studio Unified Locator Builder for Playwright Web and Appium 2 Mobile" width="1440" height="900" loading="lazy" style="display:block;width:100%;height:auto" />
+            <figcaption style="padding:10px 14px;font-size:12.5px;color:var(--muted);border-top:1px solid var(--border)">
+              Unified Cross-Engine Locator Builder (Playwright Web &amp; Appium 2 Mobile).
+            </figcaption>
+          </figure>
+        </div>
       </div>
     </section>
 
@@ -331,9 +346,9 @@ steps:
             </thead>
             <tbody>
               <tr class="highlight">
-                <td><strong>qakit (Apache-2.0)</strong></td>
-                <td>Visual Studio + Multi-Case YAML + TS Actions</td>
-                <td>Built-in (Playwright + SQLite/PG/MySQL)</td>
+                <td><strong>qakit-pw (Apache-2.0)</strong></td>
+                <td>Visual Studio + Multi-Case YAML + TS Actions + Domain Packs</td>
+                <td>Built-in (Web + API + 7 Read-Only DBs + Mobile + Perf + Security)</td>
                 <td>$0 (unlimited local &amp; CI workers)</td>
                 <td>26 domain-scoped tools (Stdio + HTTP)</td>
                 <td>100% local-first</td>
@@ -386,23 +401,27 @@ steps:
 
     <section class="block" id="quickstart">
       <div class="container">
-        <h2>Run the multi-app demo in 60 seconds</h2>
-        <p class="sub">Requires Node.js 22.5+ and pnpm. Zero cloud accounts, zero API keys required.</p>
+        <h2>Start in 60 seconds via <code>npx</code> or local monorepo</h2>
+        <p class="sub">Requires Node.js 22.5+. Zero cloud accounts, zero API keys required.</p>
         <div class="code-card">
           <div class="code-head">
             <span>Terminal</span>
-            <span>Local Quickstart</span>
+            <span>npx Quickstart (Recommended)</span>
           </div>
-          <pre class="code-body"># 1. Install dependencies &amp; Chromium
-pnpm install
-npx playwright install chromium
+          <pre class="code-body"># 1. Scaffold a workspace (add --with perf,security,mobile,postgres as needed)
+npx qakit-pw init --dir ./my-qa --with perf,security
 
-# 2. Build and run the multi-app E2E demo (Storefront UI + API + SQLite + Admin UI)
-pnpm build
-pnpm --filter @qakit/example-multi-app-demo demo
+# 2. Launch Local Visual Studio (auto-discovers qakit.config.ts &amp; opens browser)
+cd my-qa &amp;&amp; npx qakit-pw studio
 
-# 3. Launch Local Visual Studio on http://127.0.0.1:4320
-node packages/cli/dist/index.js studio --config examples/multi-app-demo/qakit.config.ts --port 4320</pre>
+# 3. Install optional plugins only when needed:
+npm i -D @qakit-pw/mobile @qakit-pw/perf @qakit-pw/security
+npm i -D @qakit-pw/db-postgres @qakit-pw/db-mysql @qakit-pw/db-mssql @qakit-pw/db-oracle @qakit-pw/db-mongodb
+
+# --- Or run directly from the cloned monorepo ---
+pnpm install &amp;&amp; pnpm --filter @qakit-pw/core exec playwright install chromium
+pnpm --filter @qakit-pw/example-multi-app-demo demo
+pnpm studio</pre>
         </div>
       </div>
     </section>
@@ -418,7 +437,7 @@ node packages/cli/dist/index.js studio --config examples/multi-app-demo/qakit.co
           </details>
           <details class="faq">
             <summary>Can AI agents modify or delete database records through qakit MCP?</summary>
-            <p>No. Every qakit database adapter (SQLite, PostgreSQL, MySQL) and MCP database tool enforces dual-layer read-only SQL validation plus database-level read-only transactions, blocking INSERT, UPDATE, DELETE, and DDL statements by default.</p>
+            <p>No. Every qakit database adapter (SQLite, PostgreSQL, MySQL, MariaDB, MSSQL, Oracle Thin, MongoDB) and MCP database tool enforces read-only query validation plus database-level read-only transactions and row/timeout caps, blocking destructive operations by default.</p>
           </details>
           <details class="faq">
             <summary>Do qakit tests spend LLM tokens when running in CI/CD?</summary>

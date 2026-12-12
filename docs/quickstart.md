@@ -49,10 +49,10 @@ Studio opens automatically at **http://127.0.0.1:4320**. From the Dashboard you 
 
 ```bash
 # Verify Node.js, Playwright browser, config, and DB readiness
-npx qakit doctor --config ./my-qa-project/qakit.config.ts
+npx qakit-pw doctor --config ./my-qa-project/qakit.config.ts
 
 # Validate your YAML test assets offline
-npx qakit validate ./my-qa-project/suites/smoke.suite.json --config ./my-qa-project/qakit.config.ts
+npx qakit-pw validate ./my-qa-project/suites/smoke.suite.json --config ./my-qa-project/qakit.config.ts
 ```
 
 ## Next Steps

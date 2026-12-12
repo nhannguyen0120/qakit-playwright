@@ -34,11 +34,11 @@ jobs:
         run: pnpm --filter @qakit-pw/core exec playwright install --with-deps chromium
 
       - name: Validate YAML & Suite contracts offline
-        run: npx qakit validate suites/smoke.suite.json --config qakit.config.ts
+        run: npx qakit-pw validate suites/smoke.suite.json --config qakit.config.ts
 
       - name: Run Playwright regression suite
         run: |
-          npx qakit run suites/smoke.suite.json \
+          npx qakit-pw run suites/smoke.suite.json \
             --config qakit.config.ts \
             --browser chromium \
             --workers 2 \
@@ -63,5 +63,5 @@ jobs:
 Split large suites deterministically across multiple matrix jobs with `--shard <index>/<total>`:
 
 ```bash
-npx qakit run suites/regression.suite.json --config qakit.config.ts --shard 1/4 --workers 2
+npx qakit-pw run suites/regression.suite.json --config qakit.config.ts --shard 1/4 --workers 2
 ```
