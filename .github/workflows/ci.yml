@@ -25,7 +25,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Install Playwright Chromium
-        run: pnpm --filter @qakit/core exec playwright install --with-deps chromium
+        run: pnpm --filter @qakit-pw/core exec playwright install --with-deps chromium
 
       - name: Lint (Biome)
         run: pnpm lint
@@ -37,7 +37,7 @@ jobs:
         run: pnpm test
 
       - name: Run Multi-App E2E Demo
-        run: pnpm --filter @qakit/example-multi-app-demo demo
+        run: pnpm --filter @qakit-pw/example-multi-app-demo demo
 
       - name: Security Audit
         run: pnpm audit --audit-level=moderate

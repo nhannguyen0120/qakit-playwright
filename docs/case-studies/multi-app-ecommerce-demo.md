@@ -18,7 +18,7 @@ An e-commerce system consists of two separate web apps sharing a backend order d
 - **Suite:** `suites/smoke.suite.json` orchestrates both apps in one deterministic run.
 
 ## Verified Reproducible Benchmark
-Running `pnpm --filter @qakit/example-multi-app-demo demo` on Node.js 22+ with Playwright Chromium:
+Running `pnpm --filter @qakit-pw/example-multi-app-demo demo` on Node.js 22+ with Playwright Chromium:
 - **Tests Executed:** 2 multi-layer tests (7 total steps across UI, HTTP API, and Read-Only SQLite)
 - **Result:** `2 passed, 0 failed` in **~1.7 seconds**
 - **Artifacts Generated:** Official Allure 3 results, Playwright Trace Viewer `.zip`, and Studio Execution History trend entry.
@@ -26,5 +26,5 @@ Running `pnpm --filter @qakit/example-multi-app-demo demo` on Node.js 22+ with P
 ## Reproduce It Yourself
 ```bash
 pnpm build
-pnpm --filter @qakit/example-multi-app-demo demo
+pnpm --filter @qakit-pw/example-multi-app-demo demo
 ```

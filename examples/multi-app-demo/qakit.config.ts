@@ -1,5 +1,5 @@
 import path from "node:path";
-import { defineConfig, defineDomainPack, type QakitPlugin } from "@qakit/core";
+import { defineConfig, defineDomainPack, type QakitPlugin } from "@qakit-pw/core";
 import { adminActions } from "./actions/admin.actions.js";
 import { storefrontActions } from "./actions/storefront.actions.js";
 

@@ -24,7 +24,7 @@ pnpm.cmd test
 - Escape literal single quotes with standard SQL doubling (`'O''Brien'`) or use parameterized queries (`params: [...]`).
 
 ## 4. `403 Forbidden: invalid Host or cross-origin request` in Studio
-`@qakit/studio` binds strictly to `127.0.0.1` and rejects non-localhost `Host` headers or cross-site requests. Always open Studio at `http://127.0.0.1:<port>` or `http://localhost:<port>`.
+`@qakit-pw/studio` binds strictly to `127.0.0.1` and rejects non-localhost `Host` headers or cross-site requests. Always open Studio at `http://127.0.0.1:<port>` or `http://localhost:<port>`.
 
 ## 5. `node:sqlite` Not Found
 `qakit` requires **Node.js `>= 22.5.0`**. Check your version with `node -v` and upgrade to Node 22 LTS or newer.

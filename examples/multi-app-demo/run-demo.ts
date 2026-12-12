@@ -4,7 +4,7 @@ import {
   formatJunitXmlReport,
   loadQakitConfig,
   runTestSuiteFile,
-} from "@qakit/core";
+} from "@qakit-pw/core";
 import { startDemoServer } from "./demo-server.js";
 
 const demoDir = path.resolve(import.meta.dirname);

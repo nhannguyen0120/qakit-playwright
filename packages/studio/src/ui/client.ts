@@ -321,7 +321,7 @@ export function renderStudioClientScript(): string {
     }
 
     // --- Live Run ---
-    async function runTarget(targetPath, caseIndex) {
+    async function runTarget(targetPath, caseIndex, extraOpts) {
       clearError();
       state.activeTracePath = '';
       state.reportSubTab = 'overview';
@@ -349,6 +349,7 @@ export function renderStudioClientScript(): string {
           trace: state.traceMode,
           screenshotEveryStep: state.screenshotEveryStep,
           ...runOpts,
+          ...(extraOpts || {}),
         }),
       });
 
@@ -367,44 +368,47 @@ export function renderStudioClientScript(): string {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const chunks = buf.split('\\n\\n');
-        buf = chunks.pop() || '';
-        for (const chunk of chunks) {
-          const evMatch = /event: (.*)/.exec(chunk);
-          const dataMatch = /data: (.*)/.exec(chunk);
-          if (!dataMatch) continue;
-          const ev = evMatch?.[1]?.trim();
-          const data = JSON.parse(dataMatch[1]);
-          if (ev === 'run-event' && data.type === 'step:end') {
-            const s = data.step;
-            const prefix = data.phase === 'beforeSteps' ? '[BEFORE ' : (data.phase === 'afterSteps' ? '[AFTER ' : '[');
-            const capTag = (s.capability || data.capability) ? ' [' + (s.capability || data.capability) + ']' : '';
-            state.liveLogs.push({
-              status: s.status === 'passed' ? 'pass' : 'fail',
-              text: prefix + s.status.toUpperCase() + ']' + capTag + ' ' + data.workerId + ' #' + (s.index + 1) + ' ' + s.action + ' (' + s.durationMs + 'ms)' + (s.error ? '\\n' + s.error : ''),
-            });
-          } else if (ev === 'run-event' && (data.type === 'suite:start' || data.type === 'test:start') && data.runId) {
-            const label = data.type === 'suite:start' ? ('SUITE ' + data.suiteName) : ('TEST ' + data.name);
-            state.liveLogs.push({
-              status: '',
-              text: 'RUN ' + data.runId.slice(0, 8) + ' started (' + label + ')',
-            });
-          } else if (ev === 'complete') {
-            state.liveLogs.push({
-              status: data.status === 'passed' ? 'pass' : 'fail',
-              text: 'DONE: ' + data.name + ' [' + data.status.toUpperCase() + '] (' + data.durationMs + 'ms)',
-            });
-          } else if (ev === 'run-error') {
-            state.liveLogs.push({ status: 'fail', text: 'ERROR: ' + data.error });
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const chunks = buf.split('\\n\\n');
+          buf = chunks.pop() || '';
+          for (const chunk of chunks) {
+            const evMatch = /event: (.*)/.exec(chunk);
+            const dataMatch = /data: (.*)/.exec(chunk);
+            if (!dataMatch) continue;
+            const ev = evMatch?.[1]?.trim();
+            const data = JSON.parse(dataMatch[1]);
+            if (ev === 'run-event' && data.type === 'step:end') {
+              const s = data.step;
+              const prefix = data.phase === 'beforeSteps' ? '[BEFORE ' : (data.phase === 'afterSteps' ? '[AFTER ' : '[');
+              const capTag = (s.capability || data.capability) ? ' [' + (s.capability || data.capability) + ']' : '';
+              state.liveLogs.push({
+                status: s.status === 'passed' ? 'pass' : 'fail',
+                text: prefix + s.status.toUpperCase() + ']' + capTag + ' ' + data.workerId + ' #' + (s.index + 1) + ' ' + s.action + ' (' + s.durationMs + 'ms)' + (s.error ? '\\n' + s.error : ''),
+              });
+            } else if (ev === 'run-event' && (data.type === 'suite:start' || data.type === 'test:start') && data.runId) {
+              const label = data.type === 'suite:start' ? ('SUITE ' + data.suiteName) : ('TEST ' + data.name);
+              state.liveLogs.push({
+                status: '',
+                text: 'RUN ' + data.runId.slice(0, 8) + ' started (' + label + ')',
+              });
+            } else if (ev === 'complete') {
+              state.liveLogs.push({
+                status: data.status === 'passed' ? 'pass' : 'fail',
+                text: 'DONE: ' + data.name + ' [' + data.status.toUpperCase() + '] (' + data.durationMs + 'ms)',
+              });
+            } else if (ev === 'run-error') {
+              state.liveLogs.push({ status: 'fail', text: 'ERROR: ' + data.error });
+            }
+            render();
           }
-          render();
         }
+      } finally {
+        state.liveRunning = false;
       }
-      state.liveRunning = false;
       const repRes = await api('/api/reports');
       state.reports = repRes.reports;
       if (state.reports[0]) state.selectedReportId = state.reports[0].id;
@@ -1313,6 +1317,8 @@ export function renderStudioClientScript(): string {
             '<div class="field"><label>description</label><input id="su-desc" value="' + escapeHtml(s.description || '') + '" /></div>' +
             '<div class="field"><label>workers (parallel)</label><input id="su-workers" type="number" min="1" max="32" value="' + escapeHtml(s.workers ?? 1) + '" /></div>' +
             '<div class="field"><label>retries</label><input id="su-retries" type="number" min="0" max="5" value="' + escapeHtml(s.retries ?? 0) + '" /></div>' +
+            '<div class="field"><label for="su-run-tags">run tag filter (optional)</label><input id="su-run-tags" name="su-run-tags" autocomplete="off" placeholder="smoke, regression…" value="' + escapeHtml(state.suiteRunTags || '') + '" /></div>' +
+            '<div class="field"><label for="su-run-shard">shard (optional, e.g. 1/2)</label><input id="su-run-shard" name="su-run-shard" autocomplete="off" placeholder="1/2…" value="' + escapeHtml(state.suiteRunShard || '') + '" /></div>' +
           '</div><label style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:13px"><input id="su-stop" type="checkbox"' + (s.stopOnFailure ? ' checked' : '') + ' /> stopOnFailure</label></div>' +
           '<div class="card"><strong style="display:block;margin-bottom:8px">Included YAML Test Assets (Grouped by Folder)</strong>' + (checkboxes || '<p style="color:var(--muted);font-size:12px">No YAML files.</p>') + '</div>';
       }
@@ -1352,9 +1358,18 @@ export function renderStudioClientScript(): string {
       document.getElementById('su-desc').oninput = (e) => { state.suiteObj.description = e.target.value; };
       document.getElementById('su-workers').oninput = (e) => { state.suiteObj.workers = Number(e.target.value) || 1; };
       document.getElementById('su-retries').oninput = (e) => { state.suiteObj.retries = Number(e.target.value) || 0; };
+      document.getElementById('su-run-tags').oninput = (e) => { state.suiteRunTags = e.target.value; };
+      document.getElementById('su-run-shard').oninput = (e) => { state.suiteRunShard = e.target.value; };
       document.getElementById('su-stop').onchange = (e) => { state.suiteObj.stopOnFailure = e.target.checked; };
       document.getElementById('btn-suite-save').onclick = () => saveSuite().catch(e => showError(e.message));
-      document.getElementById('btn-suite-run').onclick = async () => { try { await saveSuite(); await runTarget(state.suitePath); } catch (e) { showError(e.message); } };
+      document.getElementById('btn-suite-run').onclick = async () => {
+        try {
+          await saveSuite();
+          const tags = (state.suiteRunTags || '').split(',').map(x => x.trim()).filter(Boolean);
+          const shard = (state.suiteRunShard || '').trim() || undefined;
+          await runTarget(state.suitePath, undefined, { ...(tags.length ? { tags } : {}), ...(shard ? { shard } : {}) });
+        } catch (e) { showError(e.message); }
+      };
       document.getElementById('btn-suite-del').onclick = async () => {
         if (!(await openConfirmDialog('Delete Test Suite', 'Permanently delete "' + state.suitePath + '"?', 'Delete', true))) return;
         await api('/api/suite?path=' + encodeURIComponent(state.suitePath), { method: 'DELETE' });
@@ -1600,54 +1615,90 @@ export function renderStudioClientScript(): string {
     }
 
     // --- Tab 5: Read-Only Database Explorer ---
-    function quoteSqlIdent(name) {
+    function quoteSqlIdent(name, dialect) {
+      if (dialect === 'mysql' || dialect === 'mariadb') return String.fromCharCode(96) + String(name).replaceAll(String.fromCharCode(96), '') + String.fromCharCode(96);
+      if (dialect === 'mssql') return '[' + String(name).replaceAll(']', ']]') + ']';
       return '"' + String(name).replaceAll('"', '""') + '"';
+    }
+
+    function buildTablePreviewQuery(table, dialect) {
+      if (dialect === 'mongodb') return JSON.stringify({ collection: table, operation: 'find', filter: {}, limit: 50 });
+      if (dialect === 'mssql') return 'SELECT TOP 50 * FROM ' + quoteSqlIdent(table, dialect);
+      if (dialect === 'oracle') return 'SELECT * FROM ' + quoteSqlIdent(table, dialect) + ' FETCH FIRST 50 ROWS ONLY';
+      return 'SELECT * FROM ' + quoteSqlIdent(table, dialect) + ' LIMIT 50';
     }
 
     async function loadDbTables() {
       const res = await api('/api/db/tables?app=' + encodeURIComponent(state.selectedApp));
       state.dbTables = res.tables || [];
+      state.dbDialect = res.dialect || 'sqlite';
       if (!state.dbSql && state.dbTables[0]) {
-        state.dbSql = 'SELECT * FROM ' + quoteSqlIdent(state.dbTables[0]) + ' LIMIT 50';
+        state.dbSql = buildTablePreviewQuery(state.dbTables[0], state.dbDialect);
       }
     }
 
     function renderDatabaseTab(root) {
       const tableList = state.dbTables.map(t =>
-        '<div class="list-item" data-db-table="' + escapeHtml(t) + '"><span style="font-family:var(--mono)">' + escapeHtml(t) + '</span><span class="chip">table</span></div>'
+        '<button type="button" class="list-item" style="width:100%;text-align:left" data-db-table="' + escapeHtml(t) + '"><span style="font-family:var(--mono)">' + escapeHtml(t) + '</span><span class="chip">' + escapeHtml(state.dbDialect || 'table') + '</span></button>'
       ).join('');
 
-      let resultHtml = '<p style="color:var(--muted);font-size:13px">Run a read-only SELECT query to inspect test data.</p>';
+      let schemaHtml = '';
+      if (state.dbColumns && state.dbColumns.length > 0) {
+        schemaHtml = '<div class="card"><strong>Columns (' + escapeHtml(state.dbActiveTable || '') + ')</strong><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">' +
+          state.dbColumns.map(c => '<span class="chip">' + escapeHtml(c.name) + ': ' + escapeHtml(c.type) + '</span>').join('') +
+        '</div></div>';
+      }
+
+      let resultHtml = '<p style="color:var(--muted);font-size:13px">Run a read-only query to inspect test data.</p>';
       if (state.dbResult) {
         const cols = state.dbResult.columns || [];
         const rows = state.dbResult.rows || [];
-        resultHtml = '<div style="font-size:12px;color:var(--muted);margin-bottom:8px">Returned ' + escapeHtml(rows.length) + ' row(s)</div>' +
+        const truncNote = state.dbResult.truncated
+          ? ' <span class="chip warn">Truncated at 200 of <span class="num">' + escapeHtml(state.dbResult.totalRows) + '</span> rows</span>'
+          : '';
+        resultHtml = '<div role="status" aria-live="polite" style="font-size:12px;color:var(--muted);margin-bottom:8px">Returned <span class="num">' + escapeHtml(rows.length) + '</span> row(s)' + truncNote + '</div>' +
           '<div style="overflow-x:auto"><table><thead><tr>' + cols.map(c => '<th>' + escapeHtml(c) + '</th>').join('') + '</tr></thead><tbody>' +
-          rows.map(r => '<tr>' + cols.map(c => '<td style="font-family:var(--mono)">' + escapeHtml(r[c]) + '</td>').join('') + '</tr>').join('') +
+          rows.map(r => '<tr>' + cols.map(c => '<td style="font-family:var(--mono)">' + escapeHtml(typeof r[c] === 'object' && r[c] !== null ? JSON.stringify(r[c]) : r[c]) + '</td>').join('') + '</tr>').join('') +
           '</tbody></table></div>';
       }
 
       root.innerHTML = '<div class="split">' +
-        '<div class="list-pane"><div class="pane-head"><span>Tables (' + escapeHtml(state.selectedApp) + ')</span><span class="chip pass">RO</span></div>' +
+        '<div class="list-pane"><div class="pane-head"><span>Tables (' + escapeHtml(state.selectedApp) + ')</span><span class="chip pass">' + escapeHtml((state.dbDialect || 'ro').toUpperCase()) + '</span></div>' +
         '<div class="scroll" style="padding:10px">' + (tableList || '<div style="font-size:12px;color:var(--muted)">No tables</div>') + '</div></div>' +
         '<div class="scroll">' +
-          '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong>Read-Only SQL Query</strong><button id="btn-db-run" class="primary">Run SELECT</button></div><textarea id="db-sql-input" class="code-area" style="min-height:95px"></textarea></div>' +
+          '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong>Read-Only Query (' + escapeHtml(state.dbDialect || 'sql') + ')</strong><button id="btn-db-run" type="button" class="primary">Run Query</button></div><label for="db-sql-input" style="display:block;font-size:11px;color:var(--muted);margin-bottom:4px">SQL / MongoDB Query</label><textarea id="db-sql-input" name="db-sql-input" spellcheck="false" class="code-area" style="min-height:95px"></textarea><div class="field" style="margin-top:8px"><label for="db-params-input">JSON params (optional array, e.g. ["order-1"])</label><input id="db-params-input" name="db-params-input" spellcheck="false" autocomplete="off" placeholder="[…] " value="' + escapeHtml(state.dbParamsRaw || '') + '" /></div></div>' +
+          schemaHtml +
           '<div class="card">' + resultHtml + '</div>' +
         '</div></div>';
 
       const ta = document.getElementById('db-sql-input');
       ta.value = state.dbSql;
       ta.oninput = () => { state.dbSql = ta.value; };
+      document.getElementById('db-params-input').oninput = (e) => { state.dbParamsRaw = e.target.value; };
       const runQuery = async () => {
         clearError();
         try {
-          state.dbResult = await api('/api/db/query', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ appId: state.selectedApp, sql: state.dbSql }) });
+          let params = [];
+          if ((state.dbParamsRaw || '').trim()) {
+            params = JSON.parse(state.dbParamsRaw);
+            if (!Array.isArray(params)) throw new Error('JSON params must be an array.');
+          }
+          state.dbResult = await api('/api/db/query', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ appId: state.selectedApp, sql: state.dbSql, params }) });
           render();
         } catch (e) { showError(e.message); }
       };
       document.getElementById('btn-db-run').onclick = runQuery;
       root.querySelectorAll('[data-db-table]').forEach(el => {
-        el.onclick = () => { state.dbSql = 'SELECT * FROM ' + quoteSqlIdent(el.getAttribute('data-db-table')) + ' LIMIT 50'; runQuery(); };
+        el.onclick = async () => {
+          const tbl = el.getAttribute('data-db-table');
+          state.dbActiveTable = tbl;
+          state.dbSql = buildTablePreviewQuery(tbl, state.dbDialect);
+          try {
+            const colRes = await api('/api/db/columns?app=' + encodeURIComponent(state.selectedApp) + '&table=' + encodeURIComponent(tbl));
+            state.dbColumns = colRes.columns || [];
+          } catch { state.dbColumns = []; }
+          await runQuery();
+        };
       });
     }
 
@@ -1696,7 +1747,7 @@ export function renderStudioClientScript(): string {
           '</tbody></table>' +
         '</div>' +
         '<div class="card"><strong>Target Apps &amp; Domain Packs</strong><table style="margin-top:8px"><thead><tr><th>App ID</th><th>Base URL</th><th>Capabilities</th><th>Domain Packs</th><th>DB</th><th>Actions</th></tr></thead><tbody>' +
-          c.apps.map(a => '<tr><td style="font-family:var(--mono)">' + escapeHtml(a.id) + '</td><td style="font-family:var(--mono)">' + escapeHtml(a.baseUrl) + '</td><td>' + escapeHtml(a.capabilities ? a.capabilities.join(', ') : 'all') + '</td><td>' + ((a.domainPacks || []).length ? a.domainPacks.map(p => '<span class="chip app" title="' + escapeHtml(p.description || '') + '">' + escapeHtml(p.domain) + ' (' + p.presetCount + ' presets)</span>').join(' ') : '<span style="color:var(--muted)">none</span>') + '</td><td>' + escapeHtml(a.db ? a.db.type + ' (' + a.db.path + ')' : 'none') + '</td><td class="num">' + escapeHtml(a.actionCount) + '</td></tr>').join('') +
+          c.apps.map(a => '<tr><td style="font-family:var(--mono)">' + escapeHtml(a.id) + '</td><td style="font-family:var(--mono)">' + escapeHtml(a.baseUrl) + '</td><td>' + escapeHtml(a.capabilities ? a.capabilities.join(', ') : 'all') + '</td><td>' + ((a.domainPacks || []).length ? a.domainPacks.map(p => '<span class="chip app" title="' + escapeHtml(p.description || '') + '">' + escapeHtml(p.domain) + ' (' + p.presetCount + ' presets)</span>').join(' ') : '<span style="color:var(--muted)">none</span>') + '</td><td>' + escapeHtml(a.db ? a.db.type + ' (' + a.db.path + ')' : (a.dbType || 'none')) + '</td><td class="num">' + escapeHtml(a.actionCount) + '</td></tr>').join('') +
         '</tbody></table></div>' +
         '<div class="card"><strong>External Engine &amp; CLI Health</strong><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">' +
           ['k6', 'nuclei', 'appium'].map(tool => {
@@ -1953,8 +2004,9 @@ export function renderStudioClientScript(): string {
         '</div>' +
         (selected
           ? '<div style="display:flex;gap:6px;align-items:center">' +
-              '<a href="/api/reports/html?id=' + encodeURIComponent(selected.id) + '" style="text-decoration:none"><button class="icon-btn">Export Offline HTML</button></a>' +
-              (state.reportSubTab === 'allure' ? '<a href="' + escapeHtml(state.allureReportUrl || '/allure-report/index.html') + '" target="_blank" rel="noopener" style="text-decoration:none"><button class="icon-btn">Open Allure Full Tab</button></a>' : '') +
+              '<a href="/api/reports/html?id=' + encodeURIComponent(selected.id) + '" class="chip chip-btn" style="text-decoration:none;padding:5px 9px;font-size:12px;color:var(--text)">Export Offline HTML</a>' +
+              '<a href="/api/reports/sarif?id=' + encodeURIComponent(selected.id) + '" class="chip chip-btn" style="text-decoration:none;padding:5px 9px;font-size:12px;color:var(--text)">Export SARIF</a>' +
+              (state.reportSubTab === 'allure' ? '<a href="' + escapeHtml(state.allureReportUrl || '/allure-report/index.html') + '" target="_blank" rel="noopener" class="chip chip-btn" style="text-decoration:none;padding:5px 9px;font-size:12px;color:var(--text)">Open Allure Full Tab</a>' : '') +
             '</div>'
           : '') +
       '</div>';
@@ -2047,7 +2099,7 @@ export function renderStudioClientScript(): string {
             '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
               '<button id="btn-copy-md-summary" type="button" class="icon-btn">Copy Markdown Summary</button>' +
               '<button id="btn-open-allure" class="primary icon-btn">Open Official Allure Report</button>' +
-              '<a href="/api/reports/html?id=' + encodeURIComponent(selected.id) + '" style="text-decoration:none"><button class="icon-btn">Export Offline HTML</button></a>' +
+              '<a href="/api/reports/html?id=' + encodeURIComponent(selected.id) + '" class="chip chip-btn" style="text-decoration:none;padding:5px 9px;font-size:12px;color:var(--text)">Export Offline HTML</a>' +
             '</div>' +
           '</div>' +
           '<div class="allure-dash">' +
@@ -2070,7 +2122,7 @@ export function renderStudioClientScript(): string {
               '<div class="trend-bars">' +
                 recentTrend.map(r => {
                   const h = Math.max(18, Math.round(((r.durationMs || 1) / maxTrendMs) * 100));
-                  return '<div class="trend-bar ' + (r.status === 'passed' ? 'pass' : 'fail') + '" style="height:' + h + '%" title="' + escapeHtml(r.name + ' (' + r.status + ', ' + r.durationMs + 'ms)') + '" data-open-rep="' + escapeHtml(r.id) + '"></div>';
+                  return '<button type="button" class="trend-bar ' + (r.status === 'passed' ? 'pass' : 'fail') + '" style="height:' + h + '%;border:0;padding:0;cursor:pointer" title="' + escapeHtml(r.name + ' (' + r.status + ', ' + r.durationMs + 'ms)') + '" aria-label="Open report ' + escapeHtml(r.name) + '" data-open-rep="' + escapeHtml(r.id) + '"></button>';
                 }).join('') +
               '</div>' +
             '</div>' +
@@ -2086,14 +2138,30 @@ export function renderStudioClientScript(): string {
           const hasOutput = s.output !== undefined;
           const stepShotRel = s.screenshotPath ? s.screenshotPath.replace(state.meta.workspaceRoot, '').replace(/^[\\\\/]+/, '') : '';
 
+          let reportHtml = '';
+          if (s.report) {
+            const mPills = s.report.metrics
+              ? '<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">' +
+                  Object.entries(s.report.metrics).map(([k, v]) => '<span class="chip app num">' + escapeHtml(k) + ': ' + escapeHtml(String(v)) + '</span>').join('') +
+                '</div>'
+              : '';
+            const fRows = (s.report.findings && s.report.findings.length > 0)
+              ? '<table style="margin-top:6px"><thead><tr><th>Severity</th><th>Rule</th><th>Title</th><th>Target</th></tr></thead><tbody>' +
+                  s.report.findings.map(f => '<tr><td><span class="chip ' + (f.severity === 'critical' || f.severity === 'high' ? 'fail' : 'warn') + '">' + escapeHtml(f.severity.toUpperCase()) + '</span></td><td style="font-family:var(--mono)">' + escapeHtml(f.ruleId) + '</td><td>' + escapeHtml(f.title) + '</td><td style="font-family:var(--mono)">' + escapeHtml(f.target) + '</td></tr>').join('') +
+                '</tbody></table>'
+              : '';
+            reportHtml = '<div style="margin-bottom:8px;padding:8px;border:1px solid var(--border);border-radius:6px"><div style="font-weight:600;font-size:12px">' + escapeHtml(s.report.kind.toUpperCase()) + ' — ' + escapeHtml(s.report.summary) + '</div>' + mPills + fRows + '</div>';
+          }
+
           let evidenceHtml = '';
           if (isOpen) {
             evidenceHtml = '<div class="evidence-drawer">' +
+              reportHtml +
               (hasInput ? '<div style="color:var(--muted)">Input Parameters (redacted):</div><pre class="evidence-pre">' + escapeHtml(JSON.stringify(s.input, null, 2)) + '</pre>' : '') +
               (hasOutput ? '<div style="color:var(--muted);margin-top:6px">Output / Evidence:</div><pre class="evidence-pre">' + escapeHtml(JSON.stringify(s.output, null, 2)) + '</pre>' : '') +
-              (stepShotRel ? '<div style="color:var(--muted);margin-top:6px">Step Screenshot:</div><a href="/api/artifact?path=' + encodeURIComponent(stepShotRel) + '" target="_blank" rel="noopener"><img src="/api/artifact?path=' + encodeURIComponent(stepShotRel) + '" style="max-width:100%;max-height:260px;border-radius:6px;border:1px solid var(--border);margin-top:4px" alt="Step screenshot" /></a>' : '') +
+              (stepShotRel ? '<div style="color:var(--muted);margin-top:6px">Step Screenshot:</div><a href="/api/artifact?path=' + encodeURIComponent(stepShotRel) + '" target="_blank" rel="noopener"><img src="/api/artifact?path=' + encodeURIComponent(stepShotRel) + '" width="480" height="270" loading="lazy" style="max-width:100%;height:auto;max-height:260px;border-radius:6px;border:1px solid var(--border);margin-top:4px" alt="Step screenshot" /></a>' : '') +
               (s.error ? '<div style="color:var(--fail);margin-top:6px">Error' + (s.errorCode ? ' [' + escapeHtml(s.errorCode) + ']' : '') + ':</div><pre class="evidence-pre" style="border-color:var(--fail);color:var(--fail)">' + escapeHtml(s.error) + '</pre>' : '') +
-              (!hasInput && !hasOutput && !stepShotRel && !s.error ? '<div style="color:var(--muted)">No additional step payload.</div>' : '') +
+              (!reportHtml && !hasInput && !hasOutput && !stepShotRel && !s.error ? '<div style="color:var(--muted)">No additional step payload.</div>' : '') +
             '</div>';
           }
 
@@ -2128,7 +2196,7 @@ export function renderStudioClientScript(): string {
           if (tc.artifacts?.screenshotPath) {
             const rel = tc.artifacts.screenshotPath.replace(state.meta.workspaceRoot, '').replace(/^[\\\\/]+/, '');
             artHtml += '<div style="margin-top:8px"><div style="font-size:11px;color:var(--muted);margin-bottom:4px">Failure Screenshot Evidence:</div>' +
-              '<a href="/api/artifact?path=' + encodeURIComponent(rel) + '" target="_blank" rel="noopener"><img src="/api/artifact?path=' + encodeURIComponent(rel) + '" style="max-width:100%;border-radius:6px;border:1px solid var(--border)" alt="Failure screenshot" /></a></div>';
+              '<a href="/api/artifact?path=' + encodeURIComponent(rel) + '" target="_blank" rel="noopener"><img src="/api/artifact?path=' + encodeURIComponent(rel) + '" width="480" height="270" loading="lazy" style="max-width:100%;height:auto;border-radius:6px;border:1px solid var(--border)" alt="Failure screenshot" /></a></div>';
           }
           const runBadge = tc.runId ? ' <span class="chip" title="Run Correlation ID">run:' + escapeHtml(tc.runId.slice(0, 8)) + '</span>' : '';
           return '<div class="card">' +

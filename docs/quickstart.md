@@ -2,7 +2,17 @@
 
 > **Prerequisites:** Node.js `>= 22.5.0` and `pnpm`. Zero cloud accounts or API keys required.
 
-## 1. Install & Verify the Demo (2 Minutes)
+## 1. Fastest Start via `npx` (1 Minute)
+
+```bash
+# Scaffold a workspace (optionally pre-wire plugins: perf, security, mobile, postgres, mysql, mssql, oracle, mongodb)
+npx qakit-pw init --dir ./my-qa-project --with perf,security
+
+# Launch Local Visual Studio (auto-discovers qakit.config.ts & opens browser)
+cd my-qa-project && npx qakit-pw studio
+```
+
+## 2. Clone & Verify the Monorepo Demo (2 Minutes)
 
 ```bash
 # Clone and install dependencies
@@ -11,11 +21,11 @@ cd qakit-playwright
 pnpm install
 
 # Install Playwright Chromium browser
-npx playwright install chromium
+pnpm --filter @qakit-pw/core exec playwright install chromium
 
 # Build all packages and run the Multi-App E2E Demo (Storefront UI + API + SQLite + Admin UI)
 pnpm build
-pnpm --filter @qakit/example-multi-app-demo demo
+pnpm --filter @qakit-pw/example-multi-app-demo demo
 ```
 
 Expected output:
@@ -25,27 +35,24 @@ Suite: Multi-App E2E Smoke Suite [PASSED] (workers=1, 2 passed, 0 failed)
   Test: Admin approves order and verifies via API and DB (app=admin, worker-1) [PASSED]
 ```
 
-## 2. Launch Local Visual Studio (1 Minute)
+## 3. Launch Local Visual Studio (`pnpm studio`)
 
 ```bash
-node packages/cli/dist/index.js studio --config examples/multi-app-demo/qakit.config.ts --port 4320
+pnpm studio
 ```
 
-Open **http://127.0.0.1:4320** in your browser. From the Dashboard you can inspect workspace health, view the execution regression trend, edit YAML visually, record browser flows via Playwright Codegen, query read-only SQLite tables, and open Official Allure 3 or Playwright Trace Viewer.
+Studio opens automatically at **http://127.0.0.1:4320**. From the Dashboard you can inspect workspace health, view the execution regression trend, edit YAML visually, record browser flows via Playwright Codegen, query read-only databases, and open Official Allure 3, Offline HTML, SARIF, or Playwright Trace Viewer.
 
 ![qakit Studio Dashboard](./assets/studio-dashboard.png)
 
-## 3. Scaffold Your Own Project (2 Minutes)
+## 4. CLI Doctor & Validation
 
 ```bash
-# Scaffold tests/, suites/, data/, qakit.config.ts, .env.example, and VS Code JSON Schemas
-node packages/cli/dist/index.js init --dir ./my-qa-project
-
 # Verify Node.js, Playwright browser, config, and DB readiness
-node packages/cli/dist/index.js doctor --config ./my-qa-project/qakit.config.ts
+npx qakit doctor --config ./my-qa-project/qakit.config.ts
 
 # Validate your YAML test assets offline
-node packages/cli/dist/index.js validate ./my-qa-project/suites/smoke.suite.json --config ./my-qa-project/qakit.config.ts
+npx qakit validate ./my-qa-project/suites/smoke.suite.json --config ./my-qa-project/qakit.config.ts
 ```
 
 ## Next Steps

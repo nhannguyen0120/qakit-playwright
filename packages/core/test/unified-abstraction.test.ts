@@ -10,7 +10,7 @@ import {
   QakitLogger,
   resolveAppiumLocator,
   runTestFile,
-} from "@qakit/core";
+} from "@qakit-pw/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 

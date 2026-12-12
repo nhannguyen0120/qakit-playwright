@@ -17,7 +17,7 @@ QA teams today are squeezed between two costly extremes:
 
 ---
 
-## Visual Proof — Local Visual Studio (`@qakit/studio`)
+## Visual Proof — Local Visual Studio (`@qakit-pw/studio`)
 
 ### Graphite Dark Dashboard (Workspace Health, Quickstart & Execution Regression Trend)
 ![qakit Studio Dashboard — Graphite Dark](./docs/assets/studio-dashboard.png)
@@ -41,21 +41,35 @@ QA teams today are squeezed between two costly extremes:
 
 ## Quickstart (60 Seconds)
 
-> **Prerequisites:** Node.js `>= 22.5.0` and `pnpm`
+> **Prerequisites:** Node.js `>= 22.5.0`
 
+### Option A — Use Directly via `npx` / `npm` (Recommended)
+```bash
+# 1. Scaffold a new workspace (add --with perf,security,mobile,postgres as needed)
+npx qakit-pw init --dir ./my-qa --with perf,security
+
+# 2. Launch Local Visual Studio (auto-discovers qakit.config.ts & opens browser)
+cd my-qa && npx qakit-pw studio
+
+# Optional standalone packages (install only what you need):
+npm i -D @qakit-pw/mobile @qakit-pw/perf @qakit-pw/security
+npm i -D @qakit-pw/db-postgres @qakit-pw/db-mysql @qakit-pw/db-mssql @qakit-pw/db-oracle @qakit-pw/db-mongodb
+```
+
+### Option B — From This Monorepo (`pnpm`)
 ```bash
 # 1. Install dependencies & Playwright Chromium
 pnpm install
-npx playwright install chromium
+pnpm --filter @qakit-pw/core exec playwright install chromium
 
-# 2. Verify lint, build, unit/E2E tests, and the multi-app demo (Storefront UI + API + SQLite + Admin UI)
+# 2. Verify lint, build, unit/E2E tests, and the multi-app demo
 pnpm lint
 pnpm build
 pnpm test
-pnpm --filter @qakit/example-multi-app-demo demo
+pnpm --filter @qakit-pw/example-multi-app-demo demo
 
 # 3. Launch Local Visual Studio on http://127.0.0.1:4320
-node packages/cli/dist/index.js studio --config examples/multi-app-demo/qakit.config.ts --port 4320
+pnpm studio
 ```
 
 Want to scaffold your own project in 5 minutes? Follow [docs/quickstart.md](./docs/quickstart.md).
@@ -65,9 +79,9 @@ Want to scaffold your own project in 5 minutes? Follow [docs/quickstart.md](./do
 ## Core Use Cases
 
 - **Web UI + HTTP API + Read-Only SQL in One Flow:** Assert checkout in a Storefront UI, verify the REST response via Playwright `APIRequestContext`, and confirm the SQLite/PostgreSQL/MySQL row — with dual-layer read-only SQL guards blocking any write/DDL statement. See [docs/use-cases/multi-layer-ui-api-db.md](./docs/use-cases/multi-layer-ui-api-db.md) and our [Synthetic Multi-App Demo Case Study](./docs/case-studies/multi-app-ecommerce-demo.md).
-- **AI-Assisted Authoring, Deterministic CI (`@qakit/mcp`):** Connect Cursor, Claude Code, Antigravity, or VS Code over Stdio or Localhost HTTP (26 tools). Agents inspect live DOM (`session_snapshot`), save verified YAML + `$data`, and update regression suites — while CI runs plain Playwright at **$0 LLM token cost**. See [docs/mcp-setup.md](./docs/mcp-setup.md).
+- **AI-Assisted Authoring, Deterministic CI (`@qakit-pw/mcp`):** Connect Cursor, Claude Code, Antigravity, or VS Code over Stdio or Localhost HTTP (26 tools). Agents inspect live DOM (`session_snapshot`), save verified YAML + `$data`, and update regression suites — while CI runs plain Playwright at **$0 LLM token cost**. See [docs/mcp-setup.md](./docs/mcp-setup.md).
 - **Manual-to-Automation Collaboration:** Manual QA authors visually with inline `{$}` variable pickers, **Unified Web + Mobile Locator Builder**, **1-Click Domain Presets**, and Codegen-to-YAML; SDETs own typed App Actions (`actions/*.actions.ts`), `defineDomainPack()` policies, and GitHub Actions CI ([docs/ci-github-actions.md](./docs/ci-github-actions.md)).
-- **Unified Plugin & Domain Pack Ecosystem (`docs/plugins.md`):** Opt into Mobile App (`@qakit/mobile` / Appium 2), Performance (`@qakit/perf` / Web Vitals + k6 + Lighthouse), and Security (`@qakit/security` / OWASP + Nuclei) via `QakitPlugin` and `defineDomainPack()`, with per-app capability gating and correlated `runId` / `capability` logs across Core, Studio, CLI, and MCP.
+- **Unified Plugin & Domain Pack Ecosystem (`docs/plugins.md`):** Opt into Mobile App (`@qakit-pw/mobile` / Appium 2), Performance (`@qakit-pw/perf` / Web Vitals + k6 + Lighthouse), and Security (`@qakit-pw/security` / OWASP + Nuclei) via `QakitPlugin` and `defineDomainPack()`, with per-app capability gating and correlated `runId` / `capability` logs across Core, Studio, CLI, and MCP.
 
 ---
 
@@ -82,12 +96,12 @@ flowchart LR
   end
 
   subgraph Interfaces["2. Visual, CLI & AI Interfaces"]
-    STUDIO["@qakit/studio<br/>Localhost 8-Tab Visual Studio"]
-    MCP["@qakit/mcp<br/>26-Tool Stdio & Localhost HTTP MCP"]
-    CLI["@qakit/cli<br/>init, doctor, schema, validate, run, studio, mcp"]
+    STUDIO["@qakit-pw/studio<br/>Localhost 8-Tab Visual Studio"]
+    MCP["@qakit-pw/mcp<br/>26-Tool Stdio & Localhost HTTP MCP"]
+    CLI["@qakit-pw/cli<br/>init, doctor, schema, validate, run, studio, mcp"]
   end
 
-  subgraph Core["1. @qakit/core (Headless Engine)"]
+  subgraph Core["1. @qakit-pw/core (Headless Engine)"]
     REG["Layered Action Registry<br/>(Plugins + Domain Packs + Zod)"]
     PW["Cross-Engine Locator & Runners<br/>(Playwright + Appium + API)"]
     DB["Read-Only DB Adapters<br/>(SQLite / Postgres / MySQL)"]
@@ -109,7 +123,7 @@ Read the full breakdown in [docs/architecture.md](./docs/architecture.md).
 | [docs/quickstart.md](./docs/quickstart.md) | First passing test in 5 minutes |
 | [docs/verified-capabilities.md](./docs/verified-capabilities.md) | Verified OS/Node/CLI/MCP/Security compatibility matrix & known limitations |
 | [docs/architecture.md](./docs/architecture.md) | Strict 3-layer architecture & security boundaries |
-| [docs/plugins.md](./docs/plugins.md) | Optional plugins: Mobile App (`@qakit/mobile`), Performance (`@qakit/perf`), Security (`@qakit/security`) |
+| [docs/plugins.md](./docs/plugins.md) | Optional plugins: Mobile App (`@qakit-pw/mobile`), Performance (`@qakit-pw/perf`), Security (`@qakit-pw/security`) |
 | [docs/mcp-setup.md](./docs/mcp-setup.md) | Stdio & Localhost HTTP MCP setup for AI coding agents |
 | [docs/ci-github-actions.md](./docs/ci-github-actions.md) | Production GitHub Actions workflow & parallel sharding |
 | [docs/migration-guide.md](./docs/migration-guide.md) | Migrating from Katalon, Robot Framework, or raw Playwright |

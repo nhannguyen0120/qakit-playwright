@@ -13,6 +13,10 @@ export const YamlStepSchema = z.object({
     .string()
     .regex(/^[a-zA-Z_][a-zA-Z0-9_]*$/, "saveAs must be a valid variable identifier")
     .optional(),
+  timeoutMs: z.number().int().positive().max(600_000).optional(),
+  retry: z.number().int().min(0).max(5).optional(),
+  retryDelayMs: z.number().int().min(0).max(30_000).optional(),
+  continueOnError: z.boolean().optional(),
 });
 
 const FOR_EACH_REF =
@@ -69,6 +73,8 @@ export const JsonTestSuiteSchema = z.object({
   description: z.string().optional(),
   /** Optional setup YAML file executed once before suite workers start (e.g. auth storageState). */
   setup: z.string().min(1).optional(),
+  /** Optional teardown YAML file executed once after all suite workers finish. */
+  teardown: z.string().min(1).optional(),
   tests: z.array(z.string().min(1)).min(1, "Suite must reference at least one YAML test file"),
   tags: z.array(z.string().min(1)).optional().default([]),
   workers: z.number().int().min(1).max(32).optional().default(1),

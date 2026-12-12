@@ -1,5 +1,5 @@
 {
-  "name": "@qakit/core",
+  "name": "@qakit-pw/core",
   "version": "0.2.0",
   "description": "Playwright-native headless keyword-driven testing engine for Web UI, HTTP API, and read-only SQL databases.",
   "license": "Apache-2.0",

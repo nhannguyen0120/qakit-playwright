@@ -81,8 +81,14 @@ async function mapStepToAllure(
     name: k,
     value: formatParamValue(v),
   }));
+  if (step.capability) {
+    parameters.push({ name: "capability", value: step.capability });
+  }
 
   const attachments: Attachment[] = [];
+  if (step.report) {
+    attachments.push(attachJson(writer, `Step Report (${step.report.kind})`, step.report));
+  }
   if (step.output !== undefined) {
     attachments.push(attachJson(writer, "Step Output", step.output));
   }
@@ -251,6 +257,11 @@ export async function writeAllureResults(
       name: "Validation & Config Errors",
       matchedStatuses: [Status.FAILED, Status.BROKEN],
       messageRegex: ".*(VALIDATION_ERROR|CONFIG_ERROR|Missing \\$).*",
+    },
+    {
+      name: "Security & Performance Gate Failures",
+      matchedStatuses: [Status.FAILED],
+      messageRegex: ".*(security\\.|perf\\.|CVSS|p95|LCP|CLS|INP|Nuclei|CORS|CSP|AuthZ|IDOR).*",
     },
   ]);
 

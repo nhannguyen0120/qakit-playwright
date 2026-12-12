@@ -1,4 +1,4 @@
-# `@qakit/cli`
+# `@qakit-pw/cli`
 
 Command-line interface for **qakit** (`init`, `doctor`, `schema`, `add-action`, `validate`, `run`, `studio`, `mcp`).
 

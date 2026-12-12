@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug in @qakit/core, @qakit/studio, @qakit/cli, @qakit/mcp, or DB adapters
+description: Report a bug in @qakit-pw/core, @qakit-pw/studio, @qakit-pw/cli, @qakit-pw/mcp, or DB adapters
 labels: ["bug"]
 body:
   - type: textarea

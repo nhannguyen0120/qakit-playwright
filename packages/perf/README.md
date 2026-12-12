@@ -1,4 +1,4 @@
-# `@qakit/perf`
+# `@qakit-pw/perf`
 
 Optional performance testing plugin for **qakit**:
 - `perf.webVitals` — Measure TTFB, FCP, DOM Content Loaded, and Load timing directly on Playwright Chromium (0 external binaries).

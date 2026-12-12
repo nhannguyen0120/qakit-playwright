@@ -1,7 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import type { LoadedQakitRuntime } from "@qakit/core";
+import type { LoadedQakitRuntime } from "@qakit-pw/core";
 import { createQakitMcpServer } from "./server.js";
 import { McpSessionStore } from "./session-store.js";
 

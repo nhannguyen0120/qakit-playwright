@@ -1,5 +1,5 @@
 {
-  "name": "@qakit/cli",
+  "name": "@qakit-pw/cli",
   "version": "0.2.0",
   "description": "CLI for qakit: init, doctor, schema, validate, run, studio, and mcp commands for Playwright keyword-driven testing.",
   "license": "Apache-2.0",
@@ -35,9 +35,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@qakit/core": "workspace:*",
-    "@qakit/mcp": "workspace:*",
-    "@qakit/studio": "workspace:*",
+    "@qakit-pw/core": "workspace:*",
+    "@qakit-pw/mcp": "workspace:*",
+    "@qakit-pw/studio": "workspace:*",
     "commander": "^15.1.0"
   }
 }

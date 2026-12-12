@@ -1,5 +1,5 @@
 {
-  "name": "@qakit/db-postgres",
+  "name": "@qakit-pw/db-postgres",
   "version": "0.2.0",
   "description": "Strictly read-only PostgreSQL database adapter for qakit test assertions.",
   "license": "Apache-2.0",
@@ -38,7 +38,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@qakit/core": "workspace:*",
+    "@qakit-pw/core": "workspace:*",
     "pg": "^8.23.1"
   },
   "devDependencies": {

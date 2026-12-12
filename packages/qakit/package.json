@@ -1,0 +1,42 @@
+{
+  "name": "qakit-pw",
+  "version": "0.2.0",
+  "description": "Zero-cost, local-first Playwright testing platform (Web UI, API, 7 Read-Only DBs, Mobile, Performance, Security) with Visual Studio & MCP.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nhannguyen0120/qakit-playwright.git",
+    "directory": "packages/qakit"
+  },
+  "homepage": "https://github.com/nhannguyen0120/qakit-playwright#readme",
+  "bugs": {
+    "url": "https://github.com/nhannguyen0120/qakit-playwright/issues"
+  },
+  "keywords": ["playwright", "qakit", "qa-automation", "visual-testing", "mcp", "allure", "e2e"],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "qakit": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@qakit-pw/cli": "workspace:*",
+    "@qakit-pw/core": "workspace:*",
+    "@qakit-pw/mcp": "workspace:*",
+    "@qakit-pw/studio": "workspace:*"
+  }
+}

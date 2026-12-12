@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createRuntimeFromConfig, defineAction } from "@qakit/core";
+import { createRuntimeFromConfig, defineAction } from "@qakit-pw/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createQakitMcpServer, startQakitMcpHttpServer } from "../src/index.js";
@@ -28,7 +28,7 @@ function parseToolJson(result: { content: Array<{ type: string; text?: string }>
   return JSON.parse(text);
 }
 
-describe("Domain-Aware MCP Server (@qakit/mcp)", () => {
+describe("Domain-Aware MCP Server (@qakit-pw/mcp)", () => {
   it("lists scoped actions, executes & records YAML, and replays deterministically", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qakit-mcp-"));
     tempDirs.push(dir);

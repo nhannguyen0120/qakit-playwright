@@ -1,4 +1,4 @@
-# `@qakit/mcp`
+# `@qakit-pw/mcp`
 
 Domain-Aware **Model Context Protocol (MCP)** server for qakit (Stdio and Localhost Streamable HTTP):
 

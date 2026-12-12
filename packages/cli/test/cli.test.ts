@@ -15,7 +15,7 @@ afterEach(async () => {
   }
 });
 
-describe("@qakit/cli commands", () => {
+describe("@qakit-pw/cli commands", () => {
   it("lists scoped actions and validates YAML test cases", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qakit-cli-"));
     tempDirs.push(dir);

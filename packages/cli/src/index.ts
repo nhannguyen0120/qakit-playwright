@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,14 +26,45 @@ import {
   type SuiteRunResult,
   type TraceMode,
   writeAllureResults,
-} from "@qakit/core";
-import { startQakitMcpHttpServer, startQakitMcpStdioServer } from "@qakit/mcp";
-import { startStudioServer } from "@qakit/studio";
+} from "@qakit-pw/core";
+import { startQakitMcpHttpServer, startQakitMcpStdioServer } from "@qakit-pw/mcp";
+import { startStudioServer } from "@qakit-pw/studio";
 import { Command } from "commander";
 
+async function resolveConfigPath(configOpt?: string): Promise<string> {
+  if (configOpt) return path.resolve(configOpt);
+  for (const name of ["qakit.config.ts", "qakit.config.js", "qakit.config.mjs"]) {
+    const candidate = path.resolve(name);
+    try {
+      await fs.access(candidate);
+      return candidate;
+    } catch {
+      // try next
+    }
+  }
+  throw new Error(
+    `No qakit.config.{ts,js,mjs} found in "${process.cwd()}". Run "qakit init" to scaffold a workspace or pass --config <path>.`,
+  );
+}
+
 async function resolveRuntime(configOpt?: string) {
-  const configPath = path.resolve(configOpt ?? "qakit.config.ts");
+  const configPath = await resolveConfigPath(configOpt);
   return loadQakitConfig(configPath);
+}
+
+function openBrowserUrl(url: string): void {
+  if (process.env.CI) return;
+  try {
+    if (process.platform === "win32") {
+      execFile("cmd.exe", ["/c", "start", "", url], { windowsHide: true }, () => {});
+    } else if (process.platform === "darwin") {
+      execFile("open", [url], () => {});
+    } else {
+      execFile("xdg-open", [url], () => {});
+    }
+  } catch {
+    // Ignore if OS browser launcher is unavailable
+  }
 }
 
 export function createCliProgram(): Command {
@@ -359,12 +391,57 @@ export function createCliProgram(): Command {
     )
     .option("-d, --dir <path>", "Target directory", ".")
     .option("-f, --force", "Overwrite existing scaffold files", false)
-    .action(async (opts: { dir: string; force: boolean }) => {
+    .option(
+      "--with <modules>",
+      "Comma-separated optional plugins/DBs to pre-wire (perf,security,mobile,postgres,mysql,mssql,oracle,mongodb)",
+    )
+    .action(async (opts: { dir: string; force: boolean; with?: string }) => {
       const root = path.resolve(opts.dir);
+      const selected = new Set(
+        (opts.with ?? "")
+          .split(",")
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean),
+      );
+      const imports: string[] = ['import { defineConfig } from "@qakit-pw/core";'];
+      const pluginsList: string[] = [];
+      const installPackages: string[] = [];
+      if (selected.has("perf")) {
+        imports.push('import { perfPlugin } from "@qakit-pw/perf";');
+        pluginsList.push("perfPlugin()");
+        installPackages.push("@qakit-pw/perf");
+      }
+      if (selected.has("security")) {
+        imports.push('import { securityPlugin } from "@qakit-pw/security";');
+        pluginsList.push("securityPlugin()");
+        installPackages.push("@qakit-pw/security");
+      }
+      if (selected.has("mobile")) {
+        imports.push('import { mobilePlugin } from "@qakit-pw/mobile";');
+        pluginsList.push('mobilePlugin({ serverUrl: "http://127.0.0.1:4723" })');
+        installPackages.push("@qakit-pw/mobile");
+      }
+      for (const dbMod of ["postgres", "mysql", "mssql", "oracle", "mongodb"]) {
+        if (selected.has(dbMod)) installPackages.push(`@qakit-pw/db-${dbMod}`);
+      }
+      const configContent = [
+        ...imports,
+        "",
+        "export default defineConfig({",
+        "  apps: {",
+        "    web: {",
+        '      baseUrl: "https://example.com",',
+        '      description: "Primary web application",',
+        "    },",
+        "  },",
+        ...(pluginsList.length > 0 ? [`  plugins: [${pluginsList.join(", ")}],`] : []),
+        "});",
+        "",
+      ].join("\n");
       const files: Array<{ rel: string; content: string }> = [
         {
           rel: "qakit.config.ts",
-          content: `import { defineConfig } from "@qakit/core";\n\nexport default defineConfig({\n  apps: {\n    web: {\n      baseUrl: "https://example.com",\n      description: "Primary web application",\n    },\n  },\n});\n`,
+          content: configContent,
         },
         {
           rel: ".env.example",
@@ -406,12 +483,16 @@ export function createCliProgram(): Command {
         await fs.writeFile(dest, f.content, "utf8");
         console.log(`CREATED: ${f.rel}`);
       }
+      if (installPackages.length > 0) {
+        console.log(`\nInstall selected plugins: npm i -D ${installPackages.join(" ")}`);
+      }
+      console.log("Next: run `npx qakit studio` (or `npx qakit run tests/smoke/example.yaml`).");
     });
 
   program
     .command("studio")
     .description("Launch the Local Visual Test Studio web app")
-    .option("-c, --config <path>", "Path to qakit.config.ts", "qakit.config.ts")
+    .option("-c, --config <path>", "Path to qakit.config.{ts,js,mjs} (auto-discovered if omitted)")
     .option("-p, --port <port>", "Local port (default 4320)", (val) => {
       const parsed = Number.parseInt(val, 10);
       if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
@@ -419,11 +500,15 @@ export function createCliProgram(): Command {
       }
       return parsed;
     })
-    .action(async (opts: { config: string; port?: number }) => {
+    .option("--no-open", "Do not automatically open Studio in the browser")
+    .action(async (opts: { config?: string; port?: number; open?: boolean }) => {
       const runtime = await resolveRuntime(opts.config);
       const handle = await startStudioServer(runtime, { port: opts.port });
       console.log(`qakit studio running at ${handle.url}`);
       console.log("Press Ctrl+C to stop.");
+      if (opts.open !== false) {
+        openBrowserUrl(handle.url);
+      }
       const shutdown = () => {
         void handle.close().finally(() => process.exit(0));
       };
@@ -454,7 +539,7 @@ export function createCliProgram(): Command {
       }
       const rawExport = `${appId}_${actionName}_action`.replace(/[^a-zA-Z0-9_]/g, "_");
       const exportName = /^[0-9]/.test(rawExport) ? `_${rawExport}` : rawExport;
-      const content = `import { defineAction } from "@qakit/core";
+      const content = `import { defineAction } from "@qakit-pw/core";
 import { z } from "zod";
 
 export const ${exportName} = defineAction({

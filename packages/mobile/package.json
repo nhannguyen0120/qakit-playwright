@@ -1,5 +1,5 @@
 {
-  "name": "@qakit/mobile",
+  "name": "@qakit-pw/mobile",
   "version": "0.2.0",
   "description": "Optional mobile app testing plugin for qakit using the Appium 2 W3C WebDriver protocol (Android UiAutomator2 & iOS XCUITest).",
   "license": "Apache-2.0",
@@ -38,7 +38,7 @@
     "test": "vitest run --testTimeout=20000"
   },
   "dependencies": {
-    "@qakit/core": "workspace:*",
+    "@qakit-pw/core": "workspace:*",
     "zod": "^4.6.7"
   }
 }

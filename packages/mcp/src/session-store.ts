@@ -19,7 +19,7 @@ import {
   saveYamlTestAssetFile,
   type UiAdapter,
   type YamlStep,
-} from "@qakit/core";
+} from "@qakit-pw/core";
 
 export interface InteractiveElementSnapshot {
   readonly tag: string;
@@ -144,9 +144,11 @@ export class McpSessionStore {
 
   private async ensureBrowser(session: ActiveSession): Promise<UiAdapter> {
     if (session.ui) return session.ui;
+    const appCfg = this.runtime.resolveAppConfig(session.appId);
     session.browserSession = await launchPlaywrightSession(session.baseUrl, {
       headed: false,
       workspaceRoot: this.runtime.workspaceRoot,
+      contextConfig: appCfg?.context,
       logger: session.logger,
     });
     session.ui = session.browserSession.ui;
@@ -173,16 +175,18 @@ export class McpSessionStore {
 
     const rawParams = options.params ?? {};
     const stepIndex = session.recorder.getSteps().length;
-    const resolvedInput = resolveTemplateValue(
+    const rawResolved = resolveTemplateValue(
       rawParams,
       { data: session.data, vars: session.vars, env: session.envVars },
       { filePath: `mcp-session:${session.id}`, stepIndex, actionId: options.actionId },
     ) as Record<string, unknown>;
+    const domainDefaults = this.runtime.registry.getDefaultWith(session.appId, options.actionId);
+    const resolvedInput = domainDefaults ? { ...domainDefaults, ...rawResolved } : rawResolved;
 
     // Validate input before lazily launching Playwright
     const parsedInput = actionDef.inputSchema.parse(resolvedInput);
 
-    if (actionDef.id.startsWith("ui.") && !session.ui) {
+    if ((actionDef.id.startsWith("ui.") || actionDef.scope !== "global") && !session.ui) {
       await this.ensureBrowser(session);
     }
 
@@ -207,8 +211,12 @@ export class McpSessionStore {
       nestedRawInput: Record<string, unknown> = {},
     ): Promise<unknown> => {
       const nestedDef = this.runtime.registry.resolve(session.appId, nestedActionId);
-      const nestedParsed = nestedDef.inputSchema.parse(nestedRawInput);
-      if (nestedDef.id.startsWith("ui.") && !session.ui) {
+      const nestedDefaults = this.runtime.registry.getDefaultWith(session.appId, nestedActionId);
+      const mergedNested = nestedDefaults
+        ? { ...nestedDefaults, ...nestedRawInput }
+        : nestedRawInput;
+      const nestedParsed = nestedDef.inputSchema.parse(mergedNested);
+      if ((nestedDef.id.startsWith("ui.") || nestedDef.scope !== "global") && !session.ui) {
         await this.ensureBrowser(session);
       }
       return nestedDef.run(createCtx(), nestedParsed);
@@ -241,6 +249,15 @@ export class McpSessionStore {
     maxElements?: number;
   }): Promise<SessionSnapshotResult> {
     const session = this.getSession(options.sessionId);
+    const mobileSid = session.vars.__qakit_mobile_session_id;
+    if (typeof mobileSid === "string" && mobileSid.length > 0 && !session.ui) {
+      return {
+        sessionId: session.id,
+        url: `appium://session/${mobileSid}`,
+        title: `Mobile Session (${mobileSid.slice(0, 8)})`,
+        interactiveElements: [],
+      };
+    }
     const ui = await this.ensureBrowser(session);
     const page = ui.page;
     const limit = Math.max(1, Math.min(200, options.maxElements ?? 80));
@@ -248,7 +265,22 @@ export class McpSessionStore {
     const interactiveElements = (await page.evaluate((maxCount: number) => {
       const selector =
         'a[href], button, input, select, textarea, [role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="radio"], [role="combobox"], [role="tab"], [data-testid]';
-      const nodes = Array.from(document.querySelectorAll(selector));
+      const collectNodes = (root: Document | ShadowRoot, acc: Element[]): void => {
+        for (const el of Array.from(root.querySelectorAll("*"))) {
+          if (el.matches(selector)) acc.push(el);
+          if (el.shadowRoot) collectNodes(el.shadowRoot, acc);
+          if (el.tagName === "IFRAME") {
+            try {
+              const doc = (el as HTMLIFrameElement).contentDocument;
+              if (doc) collectNodes(doc, acc);
+            } catch {
+              // Cross-origin iframe ignored safely
+            }
+          }
+        }
+      };
+      const nodes: Element[] = [];
+      collectNodes(document, nodes);
       const results: Array<Record<string, unknown>> = [];
 
       for (const el of nodes) {
@@ -478,7 +510,32 @@ export class McpSessionStore {
     const session = this.sessions.get(sessionId);
     if (!session) return;
     this.sessions.delete(sessionId);
+    const mobileCleanup = async () => {
+      const mobileSid = session.vars.__qakit_mobile_session_id;
+      if (typeof mobileSid !== "string" || !mobileSid) return;
+      try {
+        const closeDef = this.runtime.registry.resolve(session.appId, "mobile.closeSession");
+        await closeDef.run(
+          {
+            appId: session.appId,
+            baseUrl: session.baseUrl,
+            workerId: session.workerId,
+            sessionId: session.id,
+            logger: session.logger,
+            api: session.api,
+            db: session.db,
+            data: session.data,
+            vars: session.vars,
+            invoke: async () => undefined,
+          },
+          { sessionId: mobileSid },
+        );
+      } catch {
+        // mobile plugin not registered or session already closed
+      }
+    };
     await Promise.allSettled([
+      mobileCleanup(),
       session.api.dispose(),
       session.db?.close(),
       session.browserSession?.close(),

@@ -26,6 +26,8 @@ export function createApiGlobalActions(): ActionDefinition[] {
         params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
         body: z.unknown().optional(),
         form: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+        multipart: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+        maxRedirects: z.number().int().min(0).max(20).optional(),
         timeoutMs: z.number().int().positive().optional(),
       }),
       async run(ctx, input) {
@@ -86,10 +88,15 @@ export function createApiGlobalActions(): ActionDefinition[] {
     defineAction({
       id: "api.assertJsonPath",
       scope: "global",
-      description: "Assert a dot-path field inside the last JSON API response body",
+      description:
+        "Assert a dot-path field inside the last JSON API response body (equals, contains, regex, exists, or length)",
       inputSchema: z.object({
         path: z.string().min(1),
-        expected: z.unknown(),
+        expected: z.unknown().optional(),
+        match: z
+          .enum(["equals", "contains", "regex", "exists", "length"])
+          .optional()
+          .default("equals"),
       }),
       async run(ctx, input) {
         const last = ctx.api.getLastResponse();
@@ -99,12 +106,63 @@ export function createApiGlobalActions(): ActionDefinition[] {
           );
         }
         const actual = getByDotPath(last.body, input.path);
-        if (JSON.stringify(actual) !== JSON.stringify(input.expected)) {
+        const mode = input.match ?? "equals";
+        if (mode === "exists") {
+          if (actual === undefined) {
+            throw new Error(
+              `API JSON assertion failed at "${input.path}": expected field to exist.`,
+            );
+          }
+        } else if (mode === "contains") {
+          const needle = String(input.expected ?? "");
+          const hay = typeof actual === "string" ? actual : JSON.stringify(actual ?? "");
+          if (!hay.includes(needle)) {
+            throw new Error(
+              `API JSON assertion failed at "${input.path}": expected to contain "${needle}", got ${JSON.stringify(actual)}.`,
+            );
+          }
+        } else if (mode === "regex") {
+          const re = new RegExp(String(input.expected ?? ""));
+          if (!re.test(String(actual ?? ""))) {
+            throw new Error(
+              `API JSON assertion failed at "${input.path}": "${String(actual)}" did not match /${re.source}/.`,
+            );
+          }
+        } else if (mode === "length") {
+          const len = Array.isArray(actual) || typeof actual === "string" ? actual.length : -1;
+          if (len !== Number(input.expected)) {
+            throw new Error(
+              `API JSON assertion failed at "${input.path}": expected length ${input.expected}, got ${len}.`,
+            );
+          }
+        } else if (JSON.stringify(actual) !== JSON.stringify(input.expected)) {
           throw new Error(
             `API JSON assertion failed at "${input.path}": expected ${JSON.stringify(input.expected)}, got ${JSON.stringify(actual)}.`,
           );
         }
         return { path: input.path, value: actual };
+      },
+    }),
+    defineAction({
+      id: "api.assertBodyContains",
+      scope: "global",
+      description: "Assert that the raw response body text includes an expected substring",
+      inputSchema: z.object({
+        expected: z.string().min(1),
+      }),
+      async run(ctx, input) {
+        const last = ctx.api.getLastResponse();
+        if (!last) {
+          throw new Error(
+            'No previous API response found. Hint: run "api.request" before "api.assertBodyContains".',
+          );
+        }
+        if (!last.rawText.includes(input.expected)) {
+          throw new Error(
+            `API body assertion failed: expected response body to contain "${input.expected}".`,
+          );
+        }
+        return { matched: true };
       },
     }),
   ];

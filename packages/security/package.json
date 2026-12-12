@@ -1,5 +1,5 @@
 {
-  "name": "@qakit/security",
+  "name": "@qakit-pw/security",
   "version": "0.2.0",
   "description": "Optional security testing plugin for qakit: Playwright passive OWASP checks (headers, cookies, CORS) and ProjectDiscovery Nuclei DAST with strict allowlist & safe tag guards.",
   "license": "Apache-2.0",
@@ -38,7 +38,7 @@
     "test": "vitest run --testTimeout=20000"
   },
   "dependencies": {
-    "@qakit/core": "workspace:*",
+    "@qakit-pw/core": "workspace:*",
     "zod": "^4.6.7"
   }
 }

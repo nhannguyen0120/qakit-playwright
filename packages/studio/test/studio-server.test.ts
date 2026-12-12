@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createRuntimeFromConfig, defineAction } from "@qakit/core";
+import { createRuntimeFromConfig, defineAction } from "@qakit-pw/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type StudioServerHandle, startStudioServer } from "../src/index.js";
@@ -18,7 +18,7 @@ afterEach(async () => {
   }
 });
 
-describe("@qakit/studio Local Server Bridge", () => {
+describe("@qakit-pw/studio Local Server Bridge", () => {
   it("serves UI, scopes actions per app, round-trips YAML CRUD, and blocks non-YAML writes", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qakit-studio-"));
     tempDirs.push(dir);

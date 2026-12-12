@@ -118,7 +118,7 @@ export async function launchPlaywrightSession(
  */
 export class PlaywrightUiAdapter implements UiAdapter {
   constructor(
-    public readonly page: Page,
+    public page: Page,
     public readonly context: BrowserContext,
     private readonly baseUrl: string,
     private readonly workspaceRoot: string = process.cwd(),
@@ -637,7 +637,8 @@ export class PlaywrightUiAdapter implements UiAdapter {
   async waitForPopup(
     triggerSelector: LocatorInput,
     timeoutMs = 5000,
-  ): Promise<{ url: string; title: string }> {
+    keepOpen = false,
+  ): Promise<{ url: string; title: string; tabIndex?: number }> {
     return this.runUi(
       "waitForPopup",
       triggerSelector,
@@ -649,9 +650,19 @@ export class PlaywrightUiAdapter implements UiAdapter {
         ]);
         try {
           await popup.waitForLoadState("domcontentloaded");
-          return { url: popup.url(), title: await popup.title() };
+          const out = {
+            url: popup.url(),
+            title: await popup.title(),
+            ...(keepOpen ? { tabIndex: this.context.pages().indexOf(popup) } : {}),
+          };
+          if (keepOpen) {
+            this.page = popup;
+          }
+          return out;
         } finally {
-          await popup.close().catch(() => {});
+          if (!keepOpen) {
+            await popup.close().catch(() => {});
+          }
         }
       },
     );

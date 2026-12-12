@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createRuntimeFromConfig, runTestAssetFile } from "@qakit/core";
+import { createRuntimeFromConfig, runTestAssetFile } from "@qakit-pw/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { type StudioServerHandle, startStudioServer } from "../src/index.js";
 

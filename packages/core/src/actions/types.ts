@@ -17,6 +17,10 @@ export interface ApiRequestOptions {
   params?: Record<string, string | number | boolean>;
   body?: unknown;
   form?: Record<string, string | number | boolean>;
+  multipart?: Record<
+    string,
+    string | number | boolean | { name: string; mimeType: string; buffer: Buffer }
+  >;
   timeoutMs?: number;
   maxRedirects?: number;
 }
@@ -27,9 +31,28 @@ export interface ApiAdapter {
   dispose(): Promise<void>;
 }
 
+export type DbDialect =
+  | "sqlite"
+  | "postgres"
+  | "mysql"
+  | "mariadb"
+  | "mssql"
+  | "oracle"
+  | "mongodb";
+
+export interface DbColumnInfo {
+  readonly name: string;
+  readonly type: string;
+  readonly nullable?: boolean;
+}
+
 export interface DbAdapter {
+  readonly dialect?: DbDialect;
+  readonly maxRows?: number;
   queryOne(sql: string, params?: unknown[]): Promise<Record<string, unknown> | undefined>;
   queryAll(sql: string, params?: unknown[]): Promise<Record<string, unknown>[]>;
+  listTables?(): Promise<string[]>;
+  describeTable?(table: string): Promise<DbColumnInfo[]>;
   close(): Promise<void>;
 }
 
@@ -142,6 +165,30 @@ export interface UiAdapter {
   stopTracing(relativePath: string): Promise<string>;
 }
 
+export type SecuritySeverity = "critical" | "high" | "medium" | "low" | "info";
+
+export interface SecurityFinding {
+  readonly ruleId: string;
+  readonly severity: SecuritySeverity;
+  readonly title: string;
+  readonly target: string;
+  readonly detail?: string;
+}
+
+export type StepReportKind = "perf" | "security" | "mobile" | "db" | "web";
+
+export interface StepReportPayload {
+  readonly kind: StepReportKind;
+  readonly summary: string;
+  readonly metrics?: Readonly<Record<string, number | string | boolean>>;
+  readonly findings?: readonly SecurityFinding[];
+  readonly artifacts?: readonly {
+    readonly name: string;
+    readonly path: string;
+    readonly contentType: string;
+  }[];
+}
+
 export interface ActionContext {
   readonly appId: string;
   readonly baseUrl: string;
@@ -155,6 +202,12 @@ export interface ActionContext {
   readonly vars: Record<string, unknown>;
   /** Allows app-scoped actions to invoke global/other actions cleanly. */
   invoke(actionId: string, rawInput?: Record<string, unknown>): Promise<unknown>;
+  /** Persist a PNG screenshot into run artifacts and link it to the active step. */
+  attachScreenshot?(name: string, pngBuffer: Buffer): Promise<string>;
+  /** Persist an auxiliary artifact (JSON, SARIF, HTML, text) into run artifacts. */
+  attachArtifact?(name: string, content: string | Buffer, contentType?: string): Promise<string>;
+  /** Attach structured domain telemetry (Perf, Security, Mobile, DB) to the active step report. */
+  setStepReport?(report: StepReportPayload): void;
 }
 
 export type CapabilityId = "ui" | "api" | "db" | "mobile" | "perf" | "security" | "domain";

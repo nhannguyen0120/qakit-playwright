@@ -1,4 +1,4 @@
-import { defineAction } from "@qakit/core";
+import { defineAction } from "@qakit-pw/core";
 import { z } from "zod";
 
 export const adminActions = [

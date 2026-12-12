@@ -1,5 +1,5 @@
 {
-  "name": "@qakit/studio",
+  "name": "@qakit-pw/studio",
   "version": "0.2.0",
   "description": "Local zero-build Visual Testing Studio for qakit with Folder Tree, Codegen-to-YAML, Read-Only SQL Explorer, Allure 3, and Playwright Trace Viewer.",
   "license": "Apache-2.0",
@@ -22,6 +22,9 @@
   "keywords": ["playwright", "visual-testing", "studio", "allure", "trace-viewer", "qa-automation"],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "qakit-studio": "./dist/bin.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -38,7 +41,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@qakit/core": "workspace:*",
+    "@qakit-pw/core": "workspace:*",
     "allure": "^3.33.0",
     "playwright": "^1.65.2",
     "yaml": "^2.9.1"

@@ -411,6 +411,8 @@ export function resolveAppiumLocator(input: LocatorInput): { using: string; valu
       return { using: "id", value: input.value };
     case "xpath":
       return { using: "xpath", value: input.value };
+    case "css":
+      return { using: "css selector", value: input.value };
     case "className":
       return { using: "class name", value: input.value };
     case "androidUiAutomator":

@@ -1,8 +1,10 @@
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import type { DbAdapter } from "../actions/types.js";
+import type { DbAdapter, DbColumnInfo, DbDialect } from "../actions/types.js";
 import { wrapError } from "../errors.js";
 import { QakitLogger } from "../logger.js";
 import { assertReadOnlySql } from "../security/sql-guard.js";
+
+const DEFAULT_MAX_ROWS = 1000;
 
 /**
  * Built-in SQLite adapter enforcing dual read-only protection:
@@ -10,12 +12,16 @@ import { assertReadOnlySql } from "../security/sql-guard.js";
  * 2) SQLite opened with `{ readOnly: true }` at the driver level.
  */
 export class ReadOnlySqliteAdapter implements DbAdapter {
+  readonly dialect: DbDialect = "sqlite";
+  readonly maxRows: number;
   private readonly db: DatabaseSync;
 
   constructor(
     dbPath: string,
     private readonly logger: QakitLogger = new QakitLogger("silent"),
+    options: { maxRows?: number } = {},
   ) {
+    this.maxRows = options.maxRows ?? DEFAULT_MAX_ROWS;
     try {
       this.db = new DatabaseSync(dbPath, { readOnly: true });
     } catch (err) {
@@ -56,7 +62,7 @@ export class ReadOnlySqliteAdapter implements DbAdapter {
       assertReadOnlySql(sql);
       const stmt = this.db.prepare(sql);
       const rows = stmt.all(...(params as SQLInputValue[])) as Record<string, unknown>[];
-      return rows.map((row) => ({ ...row }));
+      return rows.slice(0, this.maxRows).map((row) => ({ ...row }));
     } catch (err) {
       const isGuardError = err instanceof Error && /read-only sql guard/i.test(err.message);
       const wrapped = wrapError(err, {
@@ -69,6 +75,26 @@ export class ReadOnlySqliteAdapter implements DbAdapter {
       this.logger.error("db.queryAll failed", { code: wrapped.code });
       throw wrapped;
     }
+  }
+
+  async listTables(): Promise<string[]> {
+    const rows = await this.queryAll(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    );
+    return rows.map((r) => String(r.name));
+  }
+
+  async describeTable(table: string): Promise<DbColumnInfo[]> {
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(table)) {
+      throw new Error(`Invalid SQLite table name "${table}".`);
+    }
+    const stmt = this.db.prepare(`PRAGMA table_info("${table}")`);
+    const rows = stmt.all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      name: String(r.name),
+      type: String(r.type || "ANY"),
+      nullable: Number(r.notnull) === 0,
+    }));
   }
 
   async close(): Promise<void> {

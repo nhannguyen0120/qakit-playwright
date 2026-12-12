@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { createRuntimeFromConfig, runTestFile } from "@qakit/core";
+import { createRuntimeFromConfig, runTestFile } from "@qakit-pw/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { createMobileActions } from "../src/index.js";
 
@@ -73,7 +73,7 @@ async function startMockAppiumServer(): Promise<{ url: string; state: { closed: 
   return { url: `http://127.0.0.1:${(srv.address() as { port: number }).port}`, state };
 }
 
-describe("@qakit/mobile plugin (Appium 2 W3C WebDriver)", () => {
+describe("@qakit-pw/mobile plugin (Appium 2 W3C WebDriver)", () => {
   it("runs a full native mobile YAML flow (startSession, fill, tap, assertVisible, assertText, screenshot, closeSession)", async () => {
     const appium = await startMockAppiumServer();
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qakit-mobile-test-"));
@@ -127,7 +127,9 @@ afterSteps:
       "utf8",
     );
 
-    const res = await runTestFile(runtime, yamlPath);
+    const res = await runTestFile(runtime, yamlPath, {
+      artifactsDir: path.join(dir, "artifacts"),
+    });
     expect(res.status).toBe("passed");
     expect(res.steps).toHaveLength(6);
     expect(res.afterSteps).toHaveLength(1);

@@ -31,7 +31,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Install Playwright Chromium
-        run: pnpm --filter @qakit/core exec playwright install --with-deps chromium
+        run: pnpm --filter @qakit-pw/core exec playwright install --with-deps chromium
 
       - name: Validate YAML & Suite contracts offline
         run: npx qakit validate suites/smoke.suite.json --config qakit.config.ts

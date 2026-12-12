@@ -1,4 +1,4 @@
-# `@qakit/studio`
+# `@qakit-pw/studio`
 
 Local zero-build **Visual Testing Studio** for qakit (localhost-only, strict Host/Origin/CSP guards):
 

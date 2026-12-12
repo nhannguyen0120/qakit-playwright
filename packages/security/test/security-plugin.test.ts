@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { createRuntimeFromConfig, runTestFile } from "@qakit/core";
+import { createRuntimeFromConfig, runTestFile } from "@qakit-pw/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSecurityActions } from "../src/index.js";
 
@@ -47,7 +47,7 @@ async function startTestServer(): Promise<string> {
   return `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
 }
 
-describe("@qakit/security plugin", () => {
+describe("@qakit-pw/security plugin", () => {
   it("audits headers, multi-value cookies, CORS, and Nuclei findings while blocking intrusive tags & flag injection", async () => {
     const baseUrl = await startTestServer();
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qakit-sec-plugin-"));

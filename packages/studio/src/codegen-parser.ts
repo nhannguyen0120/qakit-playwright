@@ -1,4 +1,4 @@
-import type { LocatorDescriptor, LocatorInput } from "@qakit/core";
+import type { LocatorDescriptor, LocatorInput } from "@qakit-pw/core";
 
 export interface TranspiledYamlStep {
   readonly action: string;

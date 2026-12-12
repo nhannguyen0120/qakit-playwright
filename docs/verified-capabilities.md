@@ -18,7 +18,7 @@
 
 ---
 
-## 2. Verified CLI Commands (`@qakit/cli` v0.2.0)
+## 2. Verified CLI Commands (`@qakit-pw/cli` v0.2.0)
 
 | Command | Verified Purpose | Automated Proof |
 | :--- | :--- | :--- |

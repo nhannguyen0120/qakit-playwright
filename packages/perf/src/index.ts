@@ -9,7 +9,7 @@ import {
   defineAction,
   QakitError,
   type QakitPlugin,
-} from "@qakit/core";
+} from "@qakit-pw/core";
 import { z } from "zod";
 
 const execFileAsync = promisify(execFile);
@@ -21,15 +21,20 @@ export interface K6LoadSummary {
   durationSec: number;
   requests: number;
   p95Ms: number;
+  p99Ms?: number;
   avgMs: number;
+  rps?: number;
   errorRate: number;
 }
 
 export interface LighthouseSummary {
   url: string;
   performanceScore: number;
+  accessibilityScore?: number;
+  seoScore?: number;
   lcpMs?: number;
   cls?: number;
+  tbtMs?: number;
 }
 
 export interface PerfPluginOptions {
@@ -45,9 +50,13 @@ export interface PerfPluginOptions {
     body?: string;
     vus: number;
     durationSec: number;
+    stages?: ReadonlyArray<{ duration: string; target: number }>;
   }) => Promise<K6LoadSummary>;
   /** Injectable Lighthouse runner for deterministic testing. */
-  readonly runLighthouse?: (args: { url: string }) => Promise<LighthouseSummary>;
+  readonly runLighthouse?: (args: {
+    url: string;
+    formFactor?: "mobile" | "desktop";
+  }) => Promise<LighthouseSummary>;
 }
 
 async function defaultRunK6(args: {
@@ -187,14 +196,29 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
     label: "Core Web Vitals (Playwright)",
     riskLevel: "safe",
     presets: {
-      "Standard Web SLA": { maxTtfbMs: 500, maxFcpMs: 1800, maxLoadMs: 3000 },
-      "Strict Fast Page": { maxTtfbMs: 250, maxFcpMs: 1000, maxLoadMs: 1800 },
+      "Standard Web SLA": {
+        maxTtfbMs: 500,
+        maxFcpMs: 1800,
+        maxLcpMs: 2500,
+        maxCls: 0.1,
+        maxLoadMs: 3000,
+      },
+      "Strict Fast Page": {
+        maxTtfbMs: 250,
+        maxFcpMs: 1000,
+        maxLcpMs: 1800,
+        maxCls: 0.05,
+        maxLoadMs: 1800,
+      },
     },
     description:
-      "Measure Core Web Vitals & Navigation Timing (TTFB, FCP, DOMContentLoaded, Load) on the active Playwright page.",
+      "Measure Core Web Vitals (LCP, CLS, INP, FCP, TTFB, DOMContentLoaded, Load) on the active Playwright page.",
     inputSchema: z.object({
       maxTtfbMs: z.number().positive().optional(),
       maxFcpMs: z.number().positive().optional(),
+      maxLcpMs: z.number().positive().optional(),
+      maxCls: z.number().min(0).optional(),
+      maxInpMs: z.number().positive().optional(),
       maxLoadMs: z.number().positive().optional(),
     }),
     async run(ctx, input) {
@@ -206,17 +230,72 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
           hint: "Run `ui.goto` before calling `perf.webVitals`.",
         });
       }
-      const metrics = await ctx.ui.page.evaluate(() => {
+      const metrics = await ctx.ui.page.evaluate(async () => {
         const nav = performance.getEntriesByType("navigation")[0] as
           | PerformanceNavigationTiming
           | undefined;
         const fcp = performance.getEntriesByName("first-contentful-paint")[0];
+        let lcpMs = 0;
+        let cls = 0;
+        let inpMs = 0;
+
+        try {
+          const lcpEntries = performance.getEntriesByType("largest-contentful-paint");
+          if (lcpEntries.length > 0) {
+            lcpMs = Math.round(lcpEntries[lcpEntries.length - 1]!.startTime);
+          }
+        } catch {
+          // unsupported
+        }
+
+        try {
+          if (typeof PerformanceObserver !== "undefined") {
+            const clsObs = new PerformanceObserver((list) => {
+              for (const entry of list.getEntries() as Array<
+                PerformanceEntry & { value?: number; hadRecentInput?: boolean }
+              >) {
+                if (!entry.hadRecentInput && typeof entry.value === "number") {
+                  cls += entry.value;
+                }
+              }
+            });
+            clsObs.observe({ type: "layout-shift", buffered: true });
+            clsObs.takeRecords().forEach((e) => {
+              const ls = e as PerformanceEntry & { value?: number; hadRecentInput?: boolean };
+              if (!ls.hadRecentInput && typeof ls.value === "number") cls += ls.value;
+            });
+            clsObs.disconnect();
+
+            const inpObs = new PerformanceObserver((list) => {
+              for (const entry of list.getEntries()) {
+                if (entry.duration > inpMs) inpMs = Math.round(entry.duration);
+              }
+            });
+            inpObs.observe({ type: "event", buffered: true });
+            inpObs.takeRecords().forEach((e) => {
+              if (e.duration > inpMs) inpMs = Math.round(e.duration);
+            });
+            inpObs.disconnect();
+          }
+        } catch {
+          // unsupported observer type
+        }
+
         return {
           ttfbMs: nav ? Math.round(nav.responseStart - nav.requestStart) : 0,
           domContentLoadedMs: nav ? Math.round(nav.domContentLoadedEventEnd) : 0,
           loadMs: nav ? Math.round(nav.loadEventEnd) : 0,
           fcpMs: fcp ? Math.round(fcp.startTime) : 0,
+          lcpMs,
+          cls: Math.round(cls * 1000) / 1000,
+          inpMs,
         };
+      });
+
+      ctx.setStepReport?.({
+        kind: "perf",
+        summary: `CWV: LCP=${metrics.lcpMs}ms, CLS=${metrics.cls}, TTFB=${metrics.ttfbMs}ms, FCP=${metrics.fcpMs}ms`,
+        metrics,
       });
 
       const violations: string[] = [];
@@ -225,6 +304,15 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
       }
       if (input.maxFcpMs !== undefined && metrics.fcpMs > input.maxFcpMs) {
         violations.push(`fcpMs=${metrics.fcpMs} > maxFcpMs=${input.maxFcpMs}`);
+      }
+      if (input.maxLcpMs !== undefined && metrics.lcpMs > input.maxLcpMs) {
+        violations.push(`lcpMs=${metrics.lcpMs} > maxLcpMs=${input.maxLcpMs}`);
+      }
+      if (input.maxCls !== undefined && metrics.cls > input.maxCls) {
+        violations.push(`cls=${metrics.cls} > maxCls=${input.maxCls}`);
+      }
+      if (input.maxInpMs !== undefined && metrics.inpMs > input.maxInpMs) {
+        violations.push(`inpMs=${metrics.inpMs} > maxInpMs=${input.maxInpMs}`);
       }
       if (input.maxLoadMs !== undefined && metrics.loadMs > input.maxLoadMs) {
         violations.push(`loadMs=${metrics.loadMs} > maxLoadMs=${input.maxLoadMs}`);
@@ -267,9 +355,16 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
       method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]).default("GET"),
       headers: z.record(z.string(), z.string()).optional(),
       body: z.string().optional(),
+      jsonBody: z.unknown().optional(),
       vus: z.number().int().min(1).default(5),
       durationSec: z.number().int().min(1).default(5),
+      stages: z
+        .array(z.object({ duration: z.string().min(1), target: z.number().int().min(0) }))
+        .optional(),
       maxP95Ms: z.number().positive().optional(),
+      maxP99Ms: z.number().positive().optional(),
+      maxAvgMs: z.number().positive().optional(),
+      minRps: z.number().positive().optional(),
       maxErrorRate: z.number().min(0).max(1).optional(),
     }),
     async run(ctx, input) {
@@ -283,19 +378,61 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
           `perf.k6Load safety cap: durationSec (${input.durationSec}) exceeds configured maxDurationSec (${maxDurationSec}).`,
         );
       }
+      for (const st of input.stages ?? []) {
+        if (st.target > maxVus) {
+          throw new Error(
+            `perf.k6Load safety cap: stage target (${st.target}) exceeds configured maxVus (${maxVus}).`,
+          );
+        }
+      }
       const targetUrl = assertAllowedTargetUrl(input.path, ctx.baseUrl);
+      const serializedBody =
+        input.body ?? (input.jsonBody !== undefined ? JSON.stringify(input.jsonBody) : undefined);
+      const headers =
+        input.jsonBody !== undefined
+          ? { "content-type": "application/json", ...(input.headers ?? {}) }
+          : input.headers;
       const summary = await runK6({
         url: targetUrl,
         method: input.method,
-        headers: input.headers,
-        body: input.body,
+        headers,
+        body: serializedBody,
         vus: input.vus,
         durationSec: input.durationSec,
+        stages: input.stages,
+      });
+
+      ctx.setStepReport?.({
+        kind: "perf",
+        summary: `k6 ${input.method} ${input.path}: p95=${summary.p95Ms}ms, err=${(summary.errorRate * 100).toFixed(2)}%`,
+        metrics: {
+          vus: summary.vus,
+          durationSec: summary.durationSec,
+          requests: summary.requests,
+          p95Ms: summary.p95Ms,
+          ...(summary.p99Ms !== undefined ? { p99Ms: summary.p99Ms } : {}),
+          avgMs: summary.avgMs,
+          ...(summary.rps !== undefined ? { rps: summary.rps } : {}),
+          errorRate: summary.errorRate,
+        },
       });
 
       const violations: string[] = [];
       if (input.maxP95Ms !== undefined && summary.p95Ms > input.maxP95Ms) {
         violations.push(`p95Ms=${summary.p95Ms} > maxP95Ms=${input.maxP95Ms}`);
+      }
+      if (
+        input.maxP99Ms !== undefined &&
+        summary.p99Ms !== undefined &&
+        summary.p99Ms > input.maxP99Ms
+      ) {
+        violations.push(`p99Ms=${summary.p99Ms} > maxP99Ms=${input.maxP99Ms}`);
+      }
+      if (input.maxAvgMs !== undefined && summary.avgMs > input.maxAvgMs) {
+        violations.push(`avgMs=${summary.avgMs} > maxAvgMs=${input.maxAvgMs}`);
+      }
+      if (input.minRps !== undefined && summary.rps !== undefined && summary.rps < input.minRps) {
+        violations.push(`rps=${summary.rps} < minRps=${input.minRps}`);
       }
       if (input.maxErrorRate !== undefined && summary.errorRate > input.maxErrorRate) {
         violations.push(`errorRate=${summary.errorRate} > maxErrorRate=${input.maxErrorRate}`);
@@ -321,15 +458,72 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
       "Run a Lighthouse performance audit against an allowlisted app path and assert minimum score.",
     inputSchema: z.object({
       path: z.string().min(1).default("/"),
+      formFactor: z.enum(["mobile", "desktop"]).optional().default("desktop"),
       minPerformanceScore: z.number().min(0).max(100).default(70),
+      minAccessibilityScore: z.number().min(0).max(100).optional(),
+      minSeoScore: z.number().min(0).max(100).optional(),
+      maxLcpMs: z.number().positive().optional(),
+      maxCls: z.number().min(0).optional(),
+      maxTbtMs: z.number().positive().optional(),
     }),
     async run(ctx, input) {
       const targetUrl = assertAllowedTargetUrl(input.path, ctx.baseUrl);
-      const summary = await runLighthouse({ url: targetUrl });
+      const summary = await runLighthouse({ url: targetUrl, formFactor: input.formFactor });
+      ctx.setStepReport?.({
+        kind: "perf",
+        summary: `Lighthouse (${input.formFactor}): score=${summary.performanceScore}`,
+        metrics: {
+          performanceScore: summary.performanceScore,
+          ...(summary.accessibilityScore !== undefined
+            ? { accessibilityScore: summary.accessibilityScore }
+            : {}),
+          ...(summary.seoScore !== undefined ? { seoScore: summary.seoScore } : {}),
+          ...(summary.lcpMs !== undefined ? { lcpMs: summary.lcpMs } : {}),
+          ...(summary.cls !== undefined ? { cls: summary.cls } : {}),
+          ...(summary.tbtMs !== undefined ? { tbtMs: summary.tbtMs } : {}),
+        },
+      });
+      const violations: string[] = [];
       if (summary.performanceScore < input.minPerformanceScore) {
-        throw new Error(
-          `perf.lighthouse score ${summary.performanceScore} is below minPerformanceScore ${input.minPerformanceScore}.`,
+        violations.push(
+          `performanceScore=${summary.performanceScore} < minPerformanceScore=${input.minPerformanceScore}`,
         );
+      }
+      if (
+        input.minAccessibilityScore !== undefined &&
+        summary.accessibilityScore !== undefined &&
+        summary.accessibilityScore < input.minAccessibilityScore
+      ) {
+        violations.push(
+          `accessibilityScore=${summary.accessibilityScore} < minAccessibilityScore=${input.minAccessibilityScore}`,
+        );
+      }
+      if (
+        input.minSeoScore !== undefined &&
+        summary.seoScore !== undefined &&
+        summary.seoScore < input.minSeoScore
+      ) {
+        violations.push(`seoScore=${summary.seoScore} < minSeoScore=${input.minSeoScore}`);
+      }
+      if (
+        input.maxLcpMs !== undefined &&
+        summary.lcpMs !== undefined &&
+        summary.lcpMs > input.maxLcpMs
+      ) {
+        violations.push(`lcpMs=${summary.lcpMs} > maxLcpMs=${input.maxLcpMs}`);
+      }
+      if (input.maxCls !== undefined && summary.cls !== undefined && summary.cls > input.maxCls) {
+        violations.push(`cls=${summary.cls} > maxCls=${input.maxCls}`);
+      }
+      if (
+        input.maxTbtMs !== undefined &&
+        summary.tbtMs !== undefined &&
+        summary.tbtMs > input.maxTbtMs
+      ) {
+        violations.push(`tbtMs=${summary.tbtMs} > maxTbtMs=${input.maxTbtMs}`);
+      }
+      if (violations.length > 0) {
+        throw new Error(`perf.lighthouse threshold breached: ${violations.join("; ")}`);
       }
       return summary;
     },
@@ -342,7 +536,7 @@ export const perfActions: ActionDefinition[] = createPerfActions();
 
 export function perfPlugin(options: PerfPluginOptions = {}): QakitPlugin {
   return {
-    id: "@qakit/perf",
+    id: "@qakit-pw/perf",
     capability: "perf",
     version: "0.2.0",
     actions: createPerfActions(options),

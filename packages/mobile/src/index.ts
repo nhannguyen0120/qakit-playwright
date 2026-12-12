@@ -8,7 +8,7 @@ import {
   QakitError,
   type QakitPlugin,
   resolveAppiumLocator,
-} from "@qakit/core";
+} from "@qakit-pw/core";
 import { z } from "zod";
 
 const W3C_ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -18,6 +18,7 @@ export type MobileLocatorStrategy =
   | "accessibility id"
   | "id"
   | "xpath"
+  | "css selector"
   | "-android uiautomator"
   | "-ios predicate string"
   | "class name";
@@ -29,6 +30,7 @@ const MobileTargetFields = {
       "accessibility id",
       "id",
       "xpath",
+      "css selector",
       "-android uiautomator",
       "-ios predicate string",
       "class name",
@@ -160,6 +162,149 @@ export class AppiumSessionClient {
     return Boolean(await this.call<boolean>("GET", `/session/${sid}/element/${eid}/displayed`));
   }
 
+  async findElementWithWait(
+    sessionId: string,
+    using: MobileLocatorStrategy,
+    value: string,
+    timeoutMs = 5000,
+  ): Promise<string> {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    let lastErr: unknown;
+    while (true) {
+      try {
+        return await this.findElement(sessionId, using, value);
+      } catch (err) {
+        lastErr = err;
+        if (Date.now() >= deadline) break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+    throw lastErr instanceof Error
+      ? lastErr
+      : new Error(`Mobile element not found within ${timeoutMs}ms (${using}="${value}").`);
+  }
+
+  async waitForHidden(
+    sessionId: string,
+    using: MobileLocatorStrategy,
+    value: string,
+    timeoutMs = 5000,
+  ): Promise<void> {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    while (true) {
+      try {
+        const eid = await this.findElement(sessionId, using, value);
+        const visible = await this.isDisplayed(sessionId, eid);
+        if (!visible) return;
+      } catch {
+        return;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Mobile element remained visible after ${timeoutMs}ms (${using}="${value}").`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+
+  async clearElement(sessionId: string, elementId: string): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    const eid = encodeURIComponent(elementId);
+    await this.call("POST", `/session/${sid}/element/${eid}/clear`, {});
+  }
+
+  async getAttribute(sessionId: string, elementId: string, name: string): Promise<string | null> {
+    const sid = encodeURIComponent(sessionId);
+    const eid = encodeURIComponent(elementId);
+    return this.call<string | null>(
+      "GET",
+      `/session/${sid}/element/${eid}/attribute/${encodeURIComponent(name)}`,
+    );
+  }
+
+  async back(sessionId: string): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    await this.call("POST", `/session/${sid}/back`, {});
+  }
+
+  async hideKeyboard(sessionId: string): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    await this.call("POST", `/session/${sid}/appium/device/hide_keyboard`, {});
+  }
+
+  async getContexts(sessionId: string): Promise<string[]> {
+    const sid = encodeURIComponent(sessionId);
+    return this.call<string[]>("GET", `/session/${sid}/contexts`);
+  }
+
+  async switchContext(sessionId: string, name: string): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    await this.call("POST", `/session/${sid}/context`, { name });
+  }
+
+  async activateApp(sessionId: string, appId: string): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    await this.call("POST", `/session/${sid}/appium/device/activate_app`, { appId });
+  }
+
+  async terminateApp(sessionId: string, appId: string): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    await this.call("POST", `/session/${sid}/appium/device/terminate_app`, { appId });
+  }
+
+  async swipePoints(
+    sessionId: string,
+    startX: number,
+    startY: number,
+    endX: number,
+    endY: number,
+    durationMs = 400,
+  ): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    await this.call("POST", `/session/${sid}/actions`, {
+      actions: [
+        {
+          type: "pointer",
+          id: "finger1",
+          parameters: { pointerType: "touch" },
+          actions: [
+            { type: "pointerMove", duration: 0, x: startX, y: startY },
+            { type: "pointerDown", button: 0 },
+            { type: "pause", duration: 50 },
+            { type: "pointerMove", duration: durationMs, x: endX, y: endY },
+            { type: "pointerUp", button: 0 },
+          ],
+        },
+      ],
+    });
+  }
+
+  async longPressElement(sessionId: string, elementId: string, durationMs = 800): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    await this.call("POST", `/session/${sid}/actions`, {
+      actions: [
+        {
+          type: "pointer",
+          id: "finger1",
+          parameters: { pointerType: "touch" },
+          actions: [
+            {
+              type: "pointerMove",
+              duration: 0,
+              origin: { [W3C_ELEMENT_KEY]: elementId },
+              x: 0,
+              y: 0,
+            },
+            { type: "pointerDown", button: 0 },
+            { type: "pause", duration: durationMs },
+            { type: "pointerUp", button: 0 },
+          ],
+        },
+      ],
+    });
+  }
+
   async screenshot(sessionId: string): Promise<string> {
     const sid = encodeURIComponent(sessionId);
     return this.call<string>("GET", `/session/${sid}/screenshot`);
@@ -209,10 +354,17 @@ export function createMobileActions(options: MobilePluginOptions = {}): ActionDe
       platformName: z.enum(["Android", "iOS"]),
       automationName: z.enum(["UiAutomator2", "XCUITest"]).optional(),
       deviceName: z.string().min(1),
+      platformVersion: z.string().min(1).optional(),
+      udid: z.string().min(1).optional(),
       app: z.string().min(1).optional(),
       appPackage: z.string().min(1).optional(),
       appActivity: z.string().min(1).optional(),
       bundleId: z.string().min(1).optional(),
+      noReset: z.boolean().optional(),
+      fullReset: z.boolean().optional(),
+      autoGrantPermissions: z.boolean().optional(),
+      autoAcceptAlerts: z.boolean().optional(),
+      extraCapabilities: z.record(z.string(), z.unknown()).optional(),
     }),
     async run(ctx, input) {
       const caps: Record<string, unknown> = {
@@ -220,14 +372,28 @@ export function createMobileActions(options: MobilePluginOptions = {}): ActionDe
         "appium:automationName":
           input.automationName ?? (input.platformName === "Android" ? "UiAutomator2" : "XCUITest"),
         "appium:deviceName": input.deviceName,
+        ...(input.extraCapabilities ?? {}),
       };
+      if (input.platformVersion) caps["appium:platformVersion"] = input.platformVersion;
+      if (input.udid) caps["appium:udid"] = input.udid;
       if (input.app) caps["appium:app"] = input.app;
       if (input.appPackage) caps["appium:appPackage"] = input.appPackage;
       if (input.appActivity) caps["appium:appActivity"] = input.appActivity;
       if (input.bundleId) caps["appium:bundleId"] = input.bundleId;
+      if (input.noReset !== undefined) caps["appium:noReset"] = input.noReset;
+      if (input.fullReset !== undefined) caps["appium:fullReset"] = input.fullReset;
+      if (input.autoGrantPermissions !== undefined)
+        caps["appium:autoGrantPermissions"] = input.autoGrantPermissions;
+      if (input.autoAcceptAlerts !== undefined)
+        caps["appium:autoAcceptAlerts"] = input.autoAcceptAlerts;
 
       const sessionId = await client.createSession(caps);
       ctx.vars[SESSION_VAR_KEY] = sessionId;
+      ctx.setStepReport?.({
+        kind: "mobile",
+        summary: `Started ${input.platformName} session on ${input.deviceName}`,
+        metrics: { platform: input.platformName, device: input.deviceName, sessionId },
+      });
       return { sessionId, platformName: input.platformName, deviceName: input.deviceName };
     },
   });
@@ -356,12 +522,386 @@ export function createMobileActions(options: MobilePluginOptions = {}): ActionDe
     capability: "mobile",
     label: "Capture Mobile Screenshot",
     riskLevel: "safe",
-    description: "Capture a base64 PNG screenshot from the active Appium 2 session.",
-    inputSchema: z.object({ sessionId: z.string().optional() }),
+    description:
+      "Capture a PNG screenshot from the active Appium 2 session and attach it to run artifacts.",
+    inputSchema: z.object({
+      sessionId: z.string().optional(),
+      name: z.string().min(1).optional(),
+    }),
     async run(ctx, input) {
       const sid = requireSessionId(ctx, input.sessionId);
       const base64Png = await client.screenshot(sid);
-      return { bytes: Buffer.from(base64Png, "base64").length };
+      const buf = Buffer.from(base64Png, "base64");
+      const savedPath = ctx.attachScreenshot
+        ? await ctx.attachScreenshot(input.name ?? "mobile-screen", buf)
+        : undefined;
+      ctx.setStepReport?.({
+        kind: "mobile",
+        summary: `Captured mobile screenshot (${buf.length} bytes)`,
+        metrics: { bytes: buf.length, ...(savedPath ? { path: savedPath } : {}) },
+      });
+      return { bytes: buf.length, ...(savedPath ? { path: savedPath } : {}) };
+    },
+  });
+
+  const waitForElement = defineAction({
+    id: "mobile.waitForElement",
+    scope: "global",
+    capability: "mobile",
+    label: "Wait for Mobile Element",
+    riskLevel: "safe",
+    description: "Poll Appium 2 until a mobile element appears within timeoutMs.",
+    inputSchema: z
+      .object({
+        ...MobileTargetFields,
+        timeoutMs: z.number().int().positive().max(60_000).optional().default(5000),
+      })
+      .refine((d) => Boolean(d.selector) || Boolean(d.value), {
+        message: "Provide either `selector` or `value`.",
+      }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
+      const target = resolveMobileTarget(input);
+      const eid = await client.findElementWithWait(
+        sid,
+        target.using as MobileLocatorStrategy,
+        target.value,
+        input.timeoutMs,
+      );
+      return { found: target.value, elementId: eid };
+    },
+  });
+
+  const waitForHidden = defineAction({
+    id: "mobile.waitForHidden",
+    scope: "global",
+    capability: "mobile",
+    label: "Wait for Mobile Element Hidden",
+    riskLevel: "safe",
+    description: "Poll Appium 2 until a mobile element disappears or is hidden.",
+    inputSchema: z
+      .object({
+        ...MobileTargetFields,
+        timeoutMs: z.number().int().positive().max(60_000).optional().default(5000),
+      })
+      .refine((d) => Boolean(d.selector) || Boolean(d.value), {
+        message: "Provide either `selector` or `value`.",
+      }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
+      const target = resolveMobileTarget(input);
+      await client.waitForHidden(
+        sid,
+        target.using as MobileLocatorStrategy,
+        target.value,
+        input.timeoutMs,
+      );
+      return { hidden: target.value };
+    },
+  });
+
+  const assertNotVisible = defineAction({
+    id: "mobile.assertNotVisible",
+    scope: "global",
+    capability: "mobile",
+    label: "Assert Mobile Element Not Visible",
+    riskLevel: "safe",
+    description: "Assert that a mobile element is absent or not displayed.",
+    inputSchema: z
+      .object(MobileTargetFields)
+      .refine((d) => Boolean(d.selector) || Boolean(d.value), {
+        message: "Provide either `selector` or `value`.",
+      }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
+      const target = resolveMobileTarget(input);
+      let displayed = false;
+      try {
+        const eid = await client.findElement(
+          sid,
+          target.using as MobileLocatorStrategy,
+          target.value,
+        );
+        displayed = await client.isDisplayed(sid, eid);
+      } catch {
+        displayed = false;
+      }
+      if (displayed) {
+        throw new Error(`Expected mobile element "${target.value}" not to be visible.`);
+      }
+      return { notVisible: target.value };
+    },
+  });
+
+  const clear = defineAction({
+    id: "mobile.clear",
+    scope: "global",
+    capability: "mobile",
+    label: "Clear Mobile Input",
+    riskLevel: "safe",
+    description: "Clear text from a mobile input element.",
+    inputSchema: z
+      .object(MobileTargetFields)
+      .refine((d) => Boolean(d.selector) || Boolean(d.value), {
+        message: "Provide either `selector` or `value`.",
+      }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
+      const target = resolveMobileTarget(input);
+      const eid = await client.findElement(
+        sid,
+        target.using as MobileLocatorStrategy,
+        target.value,
+      );
+      await client.clearElement(sid, eid);
+      return { cleared: target.value };
+    },
+  });
+
+  const getText = defineAction({
+    id: "mobile.getText",
+    scope: "global",
+    capability: "mobile",
+    label: "Get Mobile Element Text",
+    riskLevel: "safe",
+    description: "Read the text content of a mobile element (use saveAs to store in $vars).",
+    inputSchema: z
+      .object(MobileTargetFields)
+      .refine((d) => Boolean(d.selector) || Boolean(d.value), {
+        message: "Provide either `selector` or `value`.",
+      }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
+      const target = resolveMobileTarget(input);
+      const eid = await client.findElement(
+        sid,
+        target.using as MobileLocatorStrategy,
+        target.value,
+      );
+      return { text: await client.getText(sid, eid) };
+    },
+  });
+
+  const getAttribute = defineAction({
+    id: "mobile.getAttribute",
+    scope: "global",
+    capability: "mobile",
+    label: "Get Mobile Attribute",
+    riskLevel: "safe",
+    description: "Read an attribute from a mobile element (e.g. enabled, checked, content-desc).",
+    inputSchema: z
+      .object({
+        ...MobileTargetFields,
+        attribute: z.string().min(1),
+      })
+      .refine((d) => Boolean(d.selector) || Boolean(d.value), {
+        message: "Provide either `selector` or `value`.",
+      }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
+      const target = resolveMobileTarget(input);
+      const eid = await client.findElement(
+        sid,
+        target.using as MobileLocatorStrategy,
+        target.value,
+      );
+      const value = await client.getAttribute(sid, eid, input.attribute);
+      return { attribute: input.attribute, value };
+    },
+  });
+
+  const swipe = defineAction({
+    id: "mobile.swipe",
+    scope: "global",
+    capability: "mobile",
+    label: "Swipe Touch Screen",
+    riskLevel: "safe",
+    description: "Perform a W3C touch swipe gesture from (startX, startY) to (endX, endY).",
+    inputSchema: z.object({
+      sessionId: z.string().optional(),
+      startX: z.number().int().min(0),
+      startY: z.number().int().min(0),
+      endX: z.number().int().min(0),
+      endY: z.number().int().min(0),
+      durationMs: z.number().int().positive().max(5000).optional().default(400),
+    }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
+      await client.swipePoints(
+        sid,
+        input.startX,
+        input.startY,
+        input.endX,
+        input.endY,
+        input.durationMs,
+      );
+      return { swiped: true };
+    },
+  });
+
+  const longPress = defineAction({
+    id: "mobile.longPress",
+    scope: "global",
+    capability: "mobile",
+    label: "Long Press Mobile Element",
+    riskLevel: "safe",
+    description: "Perform a W3C touch long-press gesture on a mobile element.",
+    inputSchema: z
+      .object({
+        ...MobileTargetFields,
+        durationMs: z.number().int().positive().max(5000).optional().default(800),
+      })
+      .refine((d) => Boolean(d.selector) || Boolean(d.value), {
+        message: "Provide either `selector` or `value`.",
+      }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
+      const target = resolveMobileTarget(input);
+      const eid = await client.findElement(
+        sid,
+        target.using as MobileLocatorStrategy,
+        target.value,
+      );
+      await client.longPressElement(sid, eid, input.durationMs);
+      return { longPressed: target.value };
+    },
+  });
+
+  const back = defineAction({
+    id: "mobile.back",
+    scope: "global",
+    capability: "mobile",
+    label: "Navigate Back (Mobile)",
+    riskLevel: "safe",
+    description: "Press the device back button / navigate back in Appium 2.",
+    inputSchema: z.object({ sessionId: z.string().optional() }),
+    async run(ctx, input) {
+      await client.back(requireSessionId(ctx, input.sessionId));
+      return { back: true };
+    },
+  });
+
+  const hideKeyboard = defineAction({
+    id: "mobile.hideKeyboard",
+    scope: "global",
+    capability: "mobile",
+    label: "Hide Mobile Keyboard",
+    riskLevel: "safe",
+    description: "Dismiss the on-screen keyboard on the mobile device.",
+    inputSchema: z.object({ sessionId: z.string().optional() }),
+    async run(ctx, input) {
+      await client.hideKeyboard(requireSessionId(ctx, input.sessionId));
+      return { hidden: true };
+    },
+  });
+
+  const getContexts = defineAction({
+    id: "mobile.getContexts",
+    scope: "global",
+    capability: "mobile",
+    label: "Get Mobile Contexts",
+    riskLevel: "safe",
+    description: "List available NATIVE_APP and WEBVIEW contexts in a hybrid mobile app.",
+    inputSchema: z.object({ sessionId: z.string().optional() }),
+    async run(ctx, input) {
+      const contexts = await client.getContexts(requireSessionId(ctx, input.sessionId));
+      return { contexts };
+    },
+  });
+
+  const switchContext = defineAction({
+    id: "mobile.switchContext",
+    scope: "global",
+    capability: "mobile",
+    label: "Switch Mobile Context",
+    riskLevel: "safe",
+    description: "Switch between NATIVE_APP and WEBVIEW_* contexts.",
+    inputSchema: z.object({
+      sessionId: z.string().optional(),
+      name: z.string().min(1),
+    }),
+    async run(ctx, input) {
+      await client.switchContext(requireSessionId(ctx, input.sessionId), input.name);
+      return { context: input.name };
+    },
+  });
+
+  const launchApp = defineAction({
+    id: "mobile.launchApp",
+    scope: "global",
+    capability: "mobile",
+    label: "Launch / Activate Mobile App",
+    riskLevel: "active",
+    description: "Activate or bring a mobile app (package / bundleId) to the foreground.",
+    inputSchema: z.object({
+      sessionId: z.string().optional(),
+      appId: z.string().min(1),
+    }),
+    async run(ctx, input) {
+      await client.activateApp(requireSessionId(ctx, input.sessionId), input.appId);
+      return { launched: input.appId };
+    },
+  });
+
+  const terminateApp = defineAction({
+    id: "mobile.terminateApp",
+    scope: "global",
+    capability: "mobile",
+    label: "Terminate Mobile App",
+    riskLevel: "active",
+    description: "Terminate a running mobile app by package / bundleId.",
+    inputSchema: z.object({
+      sessionId: z.string().optional(),
+      appId: z.string().min(1),
+    }),
+    async run(ctx, input) {
+      await client.terminateApp(requireSessionId(ctx, input.sessionId), input.appId);
+      return { terminated: input.appId };
+    },
+  });
+
+  const scrollToElement = defineAction({
+    id: "mobile.scrollToElement",
+    scope: "global",
+    capability: "mobile",
+    label: "Scroll to Mobile Element",
+    riskLevel: "safe",
+    description:
+      "Swipe up or down repeatedly until the target mobile element appears (up to maxSwipes).",
+    inputSchema: z
+      .object({
+        ...MobileTargetFields,
+        direction: z.enum(["down", "up"]).optional().default("down"),
+        maxSwipes: z.number().int().min(1).max(20).optional().default(5),
+      })
+      .refine((d) => Boolean(d.selector) || Boolean(d.value), {
+        message: "Provide either `selector` or `value`.",
+      }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
+      const target = resolveMobileTarget(input);
+      const startY = input.direction === "down" ? 1200 : 400;
+      const endY = input.direction === "down" ? 400 : 1200;
+      for (let i = 0; i <= input.maxSwipes; i++) {
+        try {
+          const eid = await client.findElement(
+            sid,
+            target.using as MobileLocatorStrategy,
+            target.value,
+          );
+          if (await client.isDisplayed(sid, eid)) {
+            return { found: target.value, swipes: i };
+          }
+        } catch {
+          // continue swiping
+        }
+        if (i < input.maxSwipes) {
+          await client.swipePoints(sid, 300, startY, 300, endY, 400);
+        }
+      }
+      throw new Error(
+        `Mobile element "${target.value}" not visible after ${input.maxSwipes} ${input.direction} swipe(s).`,
+      );
     },
   });
 
@@ -386,14 +926,37 @@ export function createMobileActions(options: MobilePluginOptions = {}): ActionDe
     },
   });
 
-  return [startSession, tap, fill, assertText, assertVisible, screenshot, closeSession];
+  return [
+    startSession,
+    tap,
+    fill,
+    clear,
+    assertText,
+    assertVisible,
+    assertNotVisible,
+    waitForElement,
+    waitForHidden,
+    getText,
+    getAttribute,
+    swipe,
+    scrollToElement,
+    longPress,
+    back,
+    hideKeyboard,
+    getContexts,
+    switchContext,
+    launchApp,
+    terminateApp,
+    screenshot,
+    closeSession,
+  ];
 }
 
 export const mobileActions: ActionDefinition[] = createMobileActions();
 
 export function mobilePlugin(options: MobilePluginOptions = {}): QakitPlugin {
   return {
-    id: "@qakit/mobile",
+    id: "@qakit-pw/mobile",
     capability: "mobile",
     version: "0.2.0",
     actions: createMobileActions(options),

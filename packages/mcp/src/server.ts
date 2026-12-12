@@ -26,7 +26,7 @@ import {
   type SuiteRunResult,
   saveYamlTestAssetFile,
   writeAllureResults,
-} from "@qakit/core";
+} from "@qakit-pw/core";
 import { z } from "zod";
 import { McpSessionStore } from "./session-store.js";
 

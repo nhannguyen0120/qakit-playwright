@@ -1,6 +1,6 @@
 # Optional Plugin Ecosystem — Mobile App, Performance, Security & Domain Packs
 
-`qakit` keeps `@qakit/core` lightweight and focused on Web UI, HTTP API, and Read-Only SQL. When your team also needs **Native Mobile App**, **Performance / Load Testing**, or **Security / DAST**, install only the optional plugin packages you need and register them via `plugins` and `domainPacks` in `qakit.config.ts`.
+`qakit` keeps `@qakit-pw/core` lightweight and focused on Web UI, HTTP API, and Read-Only SQL. When your team also needs **Native Mobile App**, **Performance / Load Testing**, or **Security / DAST**, install only the optional plugin packages you need and register them via `plugins` and `domainPacks` in `qakit.config.ts`.
 
 All plugin actions declare strict Zod schemas, `capability` tags, `riskLevel`, and 1-click `presets` — so they automatically appear in **Local Visual Studio** (Capability Filter Pills, Preset Picker, Action Catalog, and Unified Locator Builder), **CLI validation**, **Allure 3 Reports**, and **MCP `list_actions`**.
 
@@ -10,19 +10,19 @@ All plugin actions declare strict Zod schemas, `capability` tags, `riskLevel`, a
 
 | Package | Underlying OSS Engine | Actions Provided | Built-In Safety Guardrails |
 | :--- | :--- | :--- | :--- |
-| **`@qakit/perf`** | Playwright Timing + **Grafana k6** + **Lighthouse** | `perf.webVitals`, `perf.k6Load`, `perf.lighthouse` | Origin allowlist (`assertAllowedTargetUrl`), `redirects: 0`, VU cap (`<= 50`), duration cap (`<= 60s`) |
-| **`@qakit/security`** | Playwright `APIRequestContext` + **ProjectDiscovery Nuclei** | `security.auditHeaders`, `security.auditCookies`, `security.auditCors`, `security.nucleiScan` | Origin allowlist, `maxRedirects: 0`, blocks destructive tags (`dos`, `fuzz`, `intrusive`, `exploit`, `brute-force`, `rce`, `sqli`, `takeover`), blocks `-` flag injection |
-| **`@qakit/mobile`** | **Appium 2** (W3C WebDriver: Android `UiAutomator2` & iOS `XCUITest`) | `mobile.startSession`, `mobile.tap`, `mobile.fill`, `mobile.assertText`, `mobile.assertVisible`, `mobile.screenshot`, `mobile.closeSession` | Trusted Appium server URL allowlist, `redirect: "error"`, request timeout, parallel-safe session isolation via `ctx.vars` |
+| **`@qakit-pw/perf`** | Playwright Timing + **Grafana k6** + **Lighthouse** | `perf.webVitals`, `perf.k6Load`, `perf.lighthouse` | Origin allowlist (`assertAllowedTargetUrl`), `redirects: 0`, VU cap (`<= 50`), duration cap (`<= 60s`) |
+| **`@qakit-pw/security`** | Playwright `APIRequestContext` + **ProjectDiscovery Nuclei** | `security.auditHeaders`, `security.auditCookies`, `security.auditCors`, `security.nucleiScan` | Origin allowlist, `maxRedirects: 0`, blocks destructive tags (`dos`, `fuzz`, `intrusive`, `exploit`, `brute-force`, `rce`, `sqli`, `takeover`), blocks `-` flag injection |
+| **`@qakit-pw/mobile`** | **Appium 2** (W3C WebDriver: Android `UiAutomator2` & iOS `XCUITest`) | `mobile.startSession`, `mobile.tap`, `mobile.fill`, `mobile.assertText`, `mobile.assertVisible`, `mobile.screenshot`, `mobile.closeSession` | Trusted Appium server URL allowlist, `redirect: "error"`, request timeout, parallel-safe session isolation via `ctx.vars` |
 
 ---
 
 ## Registering Plugins & Domain Packs in `qakit.config.ts`
 
 ```ts
-import { defineConfig, defineDomainPack } from "@qakit/core";
-import { mobilePlugin } from "@qakit/mobile";
-import { perfPlugin } from "@qakit/perf";
-import { securityPlugin } from "@qakit/security";
+import { defineConfig, defineDomainPack } from "@qakit-pw/core";
+import { mobilePlugin } from "@qakit-pw/mobile";
+import { perfPlugin } from "@qakit-pw/perf";
+import { securityPlugin } from "@qakit-pw/security";
 
 const storefrontPack = defineDomainPack({
   domain: "ecommerce-storefront",
@@ -91,7 +91,7 @@ steps:
 
 ### 3. Native Mobile App (Appium 2 + Unified `selector`)
 
-`@qakit/mobile` supports both the **Unified Cross-Engine `selector` (`LocatorInput`)** — configurable visually in Studio's **Unified Locator Builder (Web & Mobile)** — and legacy `{ using, value }` inputs:
+`@qakit-pw/mobile` supports both the **Unified Cross-Engine `selector` (`LocatorInput`)** — configurable visually in Studio's **Unified Locator Builder (Web & Mobile)** — and legacy `{ using, value }` inputs:
 
 ```yaml
 name: "Android Checkout Flow"

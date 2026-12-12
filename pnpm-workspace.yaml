@@ -4,6 +4,7 @@ packages:
 
 allowBuilds:
   esbuild: true
+  oracledb: false
 
 overrides:
   minimatch: ">=11.0.8"

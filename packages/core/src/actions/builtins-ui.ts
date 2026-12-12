@@ -578,9 +578,164 @@ export function createUiGlobalActions(): ActionDefinition[] {
       inputSchema: z.object({
         selector: LocatorInputSchema,
         timeoutMs: z.number().int().positive().optional(),
+        keepOpen: z.boolean().optional().describe("Keep popup open and switch active page to it"),
       }),
       async run(ctx, input) {
-        return requireUi(ctx).waitForPopup(input.selector, input.timeoutMs);
+        const ui = requireUi(ctx) as unknown as {
+          waitForPopup(
+            sel: typeof input.selector,
+            timeoutMs?: number,
+            keepOpen?: boolean,
+          ): Promise<unknown>;
+        };
+        return ui.waitForPopup(input.selector, input.timeoutMs, input.keepOpen);
+      },
+    }),
+    defineAction({
+      id: "ui.listTabs",
+      scope: "global",
+      description: "List all open browser tabs/pages in the current BrowserContext",
+      inputSchema: z.object({}),
+      async run(ctx) {
+        const ui = requireUi(ctx);
+        const pages = ui.context.pages();
+        return pages.map((p, index) => ({
+          index,
+          url: p.url(),
+          active: p === ui.page,
+        }));
+      },
+    }),
+    defineAction({
+      id: "ui.switchTab",
+      scope: "global",
+      description: "Switch the active Playwright Page by tab index or URL substring",
+      inputSchema: z.object({
+        index: z.number().int().min(0).optional(),
+        urlContains: z.string().min(1).optional(),
+      }),
+      async run(ctx, input) {
+        const ui = requireUi(ctx) as unknown as {
+          page: import("playwright").Page;
+          context: import("playwright").BrowserContext;
+        };
+        const pages = ui.context.pages();
+        const target =
+          input.index !== undefined
+            ? pages[input.index]
+            : input.urlContains
+              ? pages.find((p) => p.url().includes(input.urlContains!))
+              : undefined;
+        if (!target) {
+          throw new Error("Target browser tab not found. Call ui.listTabs to inspect open tabs.");
+        }
+        await target.bringToFront().catch(() => {});
+        ui.page = target;
+        return { index: pages.indexOf(target), url: target.url() };
+      },
+    }),
+    defineAction({
+      id: "ui.closeTab",
+      scope: "global",
+      description:
+        "Close a browser tab by index (or active tab) and switch focus to the previous tab",
+      inputSchema: z.object({
+        index: z.number().int().min(0).optional(),
+      }),
+      async run(ctx, input) {
+        const ui = requireUi(ctx) as unknown as {
+          page: import("playwright").Page;
+          context: import("playwright").BrowserContext;
+        };
+        const pages = ui.context.pages();
+        if (pages.length <= 1) {
+          throw new Error("Cannot close the last remaining browser tab.");
+        }
+        const target = input.index !== undefined ? pages[input.index] : ui.page;
+        if (!target) {
+          throw new Error(`Tab index ${input.index} does not exist.`);
+        }
+        await target.close();
+        const remaining = ui.context.pages();
+        ui.page = remaining[remaining.length - 1]!;
+        return { remainingCount: remaining.length, activeUrl: ui.page.url() };
+      },
+    }),
+    defineAction({
+      id: "ui.waitForResponse",
+      scope: "global",
+      description: "Wait for a matching network HTTP response triggered by UI activity",
+      inputSchema: z.object({
+        urlContains: z.string().min(1),
+        status: z.number().int().optional(),
+        timeoutMs: z.number().int().positive().optional(),
+      }),
+      async run(ctx, input) {
+        const ui = requireUi(ctx);
+        const res = await ui.page.waitForResponse(
+          (r) =>
+            r.url().includes(input.urlContains) &&
+            (input.status === undefined || r.status() === input.status),
+          { timeout: input.timeoutMs ?? 10_000 },
+        );
+        let body: unknown;
+        try {
+          body = await res.json();
+        } catch {
+          body = await res.text().catch(() => undefined);
+        }
+        return { url: res.url(), status: res.status(), body };
+      },
+    }),
+    defineAction({
+      id: "ui.pagePress",
+      scope: "global",
+      description: "Press a keyboard key at the page level (e.g. Escape, Enter, Tab)",
+      inputSchema: z.object({ key: z.string().min(1) }),
+      async run(ctx, input) {
+        await requireUi(ctx).page.keyboard.press(input.key);
+        return { pressed: input.key };
+      },
+    }),
+    defineAction({
+      id: "ui.setStorage",
+      scope: "global",
+      description: "Set a key/value pair in localStorage or sessionStorage",
+      inputSchema: z.object({
+        storage: z.enum(["local", "session"]).optional().default("local"),
+        key: z.string().min(1),
+        value: z.string(),
+      }),
+      async run(ctx, input) {
+        const kind = input.storage ?? "local";
+        await requireUi(ctx).page.evaluate(
+          ({ kind: k, key, value }) => {
+            const store = k === "session" ? window.sessionStorage : window.localStorage;
+            store.setItem(key, value);
+          },
+          { kind, key: input.key, value: input.value },
+        );
+        return { storage: kind, key: input.key };
+      },
+    }),
+    defineAction({
+      id: "ui.getStorage",
+      scope: "global",
+      description: "Read a key from localStorage or sessionStorage",
+      inputSchema: z.object({
+        storage: z.enum(["local", "session"]).optional().default("local"),
+        key: z.string().min(1),
+      }),
+      async run(ctx, input) {
+        const kind = input.storage ?? "local";
+        const value = await requireUi(ctx).page.evaluate(
+          ({ kind: k, key }) => {
+            const store = k === "session" ? window.sessionStorage : window.localStorage;
+            return store.getItem(key);
+          },
+          { kind, key: input.key },
+        );
+        return { storage: kind, key: input.key, value };
       },
     }),
     defineAction({

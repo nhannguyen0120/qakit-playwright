@@ -15,9 +15,15 @@ export type {
   CapabilityId,
   CookieInput,
   DbAdapter,
+  DbColumnInfo,
+  DbDialect,
   DomainPack,
   MockRouteResponse,
   QakitPlugin,
+  SecurityFinding,
+  SecuritySeverity,
+  StepReportKind,
+  StepReportPayload,
   UiAdapter,
 } from "./actions/types.js";
 
@@ -85,6 +91,7 @@ export {
   formatHtmlReport,
   formatJsonReport,
   formatJunitXmlReport,
+  formatSarifReport,
 } from "./runner/reporter.js";
 export {
   parseShardSpec,

@@ -35,6 +35,7 @@ export class PlaywrightApiAdapter implements ApiAdapter {
         params: options.params,
         data: options.body,
         form: options.form,
+        multipart: options.multipart,
         timeout: options.timeoutMs,
         maxRedirects: options.maxRedirects,
       });

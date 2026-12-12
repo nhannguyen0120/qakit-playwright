@@ -1,8 +1,15 @@
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { Browser } from "playwright";
 import { inferActionCapability } from "../actions/registry.js";
-import type { ActionContext, CapabilityId, DbAdapter, UiAdapter } from "../actions/types.js";
+import type {
+  ActionContext,
+  CapabilityId,
+  DbAdapter,
+  StepReportPayload,
+  UiAdapter,
+} from "../actions/types.js";
 import { PlaywrightApiAdapter } from "../adapters/api-adapter.js";
 import {
   type BrowserEngineName,
@@ -33,6 +40,7 @@ export interface StepResult {
   readonly input: Record<string, unknown>;
   readonly output?: unknown;
   readonly screenshotPath?: string;
+  readonly report?: StepReportPayload;
   readonly error?: string;
   readonly errorCode?: QakitErrorCode;
 }
@@ -171,7 +179,15 @@ export async function runTestCase(
   let screenshotPath: string | undefined;
   let tracePath: string | undefined;
 
-  const createCtx = (stepLogger: QakitLogger = logger): ActionContext => ({
+  const createCtx = (
+    stepLogger: QakitLogger = logger,
+    hooks?: {
+      onScreenshot?: (p: string) => void;
+      onReport?: (r: StepReportPayload) => void;
+      stepIdx?: number;
+      phase?: string;
+    },
+  ): ActionContext => ({
     appId: testCase.app,
     baseUrl: appCfg.baseUrl,
     workerId,
@@ -183,6 +199,25 @@ export async function runTestCase(
     data,
     vars,
     invoke: invokeAction,
+    async attachScreenshot(name, pngBuffer) {
+      await fs.mkdir(artifactsDir, { recursive: true });
+      const safeName = sanitizeFileSlug(name || "screenshot");
+      const fileName = `${artifactSlug}-${hooks?.phase ?? "step"}-${(hooks?.stepIdx ?? 0) + 1}-${safeName}.png`;
+      const outPath = path.join(artifactsDir, fileName);
+      await fs.writeFile(outPath, pngBuffer);
+      hooks?.onScreenshot?.(outPath);
+      return outPath;
+    },
+    async attachArtifact(name, content) {
+      await fs.mkdir(artifactsDir, { recursive: true });
+      const safeName = path.basename(name).replace(/[^a-zA-Z0-9._-]+/g, "-") || "artifact.txt";
+      const outPath = path.join(artifactsDir, `${artifactSlug}-${safeName}`);
+      await fs.writeFile(outPath, content);
+      return outPath;
+    },
+    setStepReport(report) {
+      hooks?.onReport?.(report);
+    },
   });
 
   const invokeAction = async (
@@ -238,6 +273,9 @@ export async function runTestCase(
         phase,
       });
 
+      let stepScreenshotPath: string | undefined;
+      let stepReport: StepReportPayload | undefined;
+
       try {
         const location = { filePath, stepIndex: i, actionId: step.action };
         const rawResolved = resolveTemplateValue(
@@ -284,14 +322,59 @@ export async function runTestCase(
         stepLogger.debug(`${phase} #${i + 1} ${step.action}`, {
           input: redactSecrets(resolvedInput, collectedEnvSecrets),
         });
-        const output = await actionDef.run(createCtx(stepLogger), validation.data);
+
+        const stepCtx = createCtx(stepLogger, {
+          phase,
+          stepIdx: i,
+          onScreenshot: (p) => {
+            stepScreenshotPath = p;
+          },
+          onReport: (r) => {
+            stepReport = r;
+          },
+        });
+        const maxAttempts = (step.retry ?? 0) + 1;
+        let output: unknown;
+        let lastRunErr: unknown;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          try {
+            if (step.timeoutMs) {
+              let timer: NodeJS.Timeout | undefined;
+              output = await Promise.race([
+                actionDef.run(stepCtx, validation.data),
+                new Promise<never>((_resolve, reject) => {
+                  timer = setTimeout(
+                    () =>
+                      reject(
+                        new Error(`Step "${step.action}" timed out after ${step.timeoutMs}ms.`),
+                      ),
+                    step.timeoutMs,
+                  );
+                }),
+              ]).finally(() => {
+                if (timer) clearTimeout(timer);
+              });
+            } else {
+              output = await actionDef.run(stepCtx, validation.data);
+            }
+            lastRunErr = undefined;
+            break;
+          } catch (attemptErr) {
+            lastRunErr = attemptErr;
+            if (attempt < maxAttempts) {
+              await new Promise((r) => setTimeout(r, step.retryDelayMs ?? 250));
+            }
+          }
+        }
+        if (lastRunErr !== undefined) {
+          throw lastRunErr;
+        }
         if (step.saveAs) {
           vars[step.saveAs] = output;
         }
 
         const durationMs = Date.now() - stepStart;
-        let stepScreenshotPath: string | undefined;
-        if (options.screenshotEveryStep && ui) {
+        if (options.screenshotEveryStep && ui && !stepScreenshotPath) {
           try {
             stepScreenshotPath = await ui.screenshot(
               path.join(artifactsDir, `${artifactSlug}-${phase}-${i + 1}.png`),
@@ -313,6 +396,7 @@ export async function runTestCase(
           input: redactSecrets(resolvedInput, collectedEnvSecrets),
           output: redactSecrets(output, collectedEnvSecrets),
           ...(stepScreenshotPath ? { screenshotPath: stepScreenshotPath } : {}),
+          ...(stepReport ? { report: redactSecrets(stepReport, collectedEnvSecrets) } : {}),
         };
         collector.push(stepRes);
         options.onEvent?.({
@@ -358,6 +442,8 @@ export async function runTestCase(
           startedAt: stepStart,
           durationMs,
           input: redactSecrets(resolvedInput, collectedEnvSecrets),
+          ...(stepScreenshotPath ? { screenshotPath: stepScreenshotPath } : {}),
+          ...(stepReport ? { report: redactSecrets(stepReport, collectedEnvSecrets) } : {}),
           error: safeErrorMsg,
           errorCode: wrapped.code,
         };
@@ -372,7 +458,7 @@ export async function runTestCase(
           phase,
           step: stepRes,
         });
-        if (stopOnError) break;
+        if (stopOnError && !step.continueOnError) break;
       }
     }
     return phasePassed;

@@ -1,4 +1,4 @@
-# `@qakit/core`
+# `@qakit-pw/core`
 
 Playwright-native headless keyword-driven testing engine for **Web UI, HTTP API, and Read-Only SQL** workflows.
 

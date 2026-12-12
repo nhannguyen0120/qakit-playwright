@@ -1,4 +1,4 @@
-# `@qakit/security`
+# `@qakit-pw/security`
 
 Optional security testing plugin for **qakit**:
 - `security.auditHeaders` — Passive check for `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, optional `Strict-Transport-Security`, and `X-Powered-By` leakage (`maxRedirects: 0`).

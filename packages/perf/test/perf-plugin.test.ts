@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { createRuntimeFromConfig, runTestFile } from "@qakit/core";
+import { createRuntimeFromConfig, runTestFile } from "@qakit-pw/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { createPerfActions } from "../src/index.js";
 
@@ -28,7 +28,7 @@ async function startDemoServer(): Promise<string> {
   return `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
 }
 
-describe("@qakit/perf plugin", () => {
+describe("@qakit-pw/perf plugin", () => {
   it("measures Playwright webVitals, runs k6Load & lighthouse via injectable runners, and enforces safety caps & target allowlist", async () => {
     const baseUrl = await startDemoServer();
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qakit-perf-test-"));

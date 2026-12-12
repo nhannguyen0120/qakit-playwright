@@ -221,6 +221,16 @@ export async function runTestSuiteFile(
     await Promise.allSettled(Array.from(workerBrowsers.values()).map((b) => b.close()));
   }
 
+  if (suite.teardown) {
+    const teardownPath = path.resolve(suiteDir, suite.teardown);
+    const teardownResults = await runTestAssetFile(runtime, teardownPath, {
+      ...options,
+      runId,
+      workerId: "teardown",
+    });
+    results.push(...teardownResults);
+  }
+
   const passedCount = results.filter((r) => r.status === "passed").length;
   const failedCount = results.length - passedCount;
 

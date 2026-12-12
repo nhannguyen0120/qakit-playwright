@@ -1,6 +1,6 @@
 # MCP Setup Guide — Connect AI Coding Agents to `qakit`
 
-`@qakit/mcp` exposes **26 domain-scoped QA tools**, **3 resources** (`qakit://guide`, YAML Test Case JSON Schema, JSON Suite Schema), and the `requirement_to_regression` workflow prompt over **Stdio** or **Localhost Streamable HTTP**.
+`@qakit-pw/mcp` exposes **26 domain-scoped QA tools**, **3 resources** (`qakit://guide`, YAML Test Case JSON Schema, JSON Suite Schema), and the `requirement_to_regression` workflow prompt over **Stdio** or **Localhost Streamable HTTP**.
 
 AI agents explore your staging app locally and author deterministic YAML + `$data` files; your CI pipeline then executes standard Playwright tests at **$0 LLM token cost**.
 

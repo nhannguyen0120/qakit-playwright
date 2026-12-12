@@ -8,10 +8,10 @@
 
 ## Điểm nổi bật mới nhất
 
-- **Unified Abstraction & Domain Packs (`QakitPlugin` + `defineDomainPack()`):** Chuẩn hóa toàn bộ tính năng Web UI, API, DB, Mobile (`@qakit/mobile`), Performance (`@qakit/perf`) và Security (`@qakit/security`) dưới hệ thống `CapabilityId` thống nhất. Cho phép giới hạn capability theo từng App, cấu hình `defaultWith` + **1-Click Presets** trên Studio Step Card, và kiểm tra CLI (`k6`, `nuclei`, `appium`) trong tab **Config & MCP**.
+- **Unified Abstraction & Domain Packs (`QakitPlugin` + `defineDomainPack()`):** Chuẩn hóa toàn bộ tính năng Web UI, API, DB, Mobile (`@qakit-pw/mobile`), Performance (`@qakit-pw/perf`) và Security (`@qakit-pw/security`) dưới hệ thống `CapabilityId` thống nhất. Cho phép giới hạn capability theo từng App, cấu hình `defaultWith` + **1-Click Presets** trên Studio Step Card, và kiểm tra CLI (`k6`, `nuclei`, `appium`) trong tab **Config & MCP**.
 - **Unified Cross-Engine Locator Builder (Web & Mobile):** Một `LocatorBuilder` dùng chung cho cả Playwright (`role`, `label`, `testId`, `css`, `xpath`...) và Appium 2 (`accessibilityId`, `id`, `className`, `androidUiAutomator`, `iosPredicate`, `text` kèm escape XPath 1.0 an toàn), thao tác trực tiếp qua modal **Unified Locator Builder** trên Studio UI.
-- **Correlated System-Wide Logging (`runId`, `layer`, `capability`):** Liên kết log và event xuyên suốt từ `@qakit/core`, `@qakit/studio` (Live SSE + Report badge `run:<shortId>`), `@qakit/cli`, đến `@qakit/mcp` (`stderr` + `redactSecrets`).
-- **Local Visual Studio (`@qakit/studio`):** Hệ màu Playwright Emerald (Graphite Dark & Editorial Light đạt WCAG AA), Run Options Popover, Workspace Health Strip, Quickstart 1-click, Biểu đồ Regression Trend, In-App Dialog, Live Validation Pill, phím tắt `Ctrl+S` / `Ctrl+K`, và Copy Markdown Summary.
+- **Correlated System-Wide Logging (`runId`, `layer`, `capability`):** Liên kết log và event xuyên suốt từ `@qakit-pw/core`, `@qakit-pw/studio` (Live SSE + Report badge `run:<shortId>`), `@qakit-pw/cli`, đến `@qakit-pw/mcp` (`stderr` + `redactSecrets`).
+- **Local Visual Studio (`@qakit-pw/studio`):** Hệ màu Playwright Emerald (Graphite Dark & Editorial Light đạt WCAG AA), Run Options Popover, Workspace Health Strip, Quickstart 1-click, Biểu đồ Regression Trend, In-App Dialog, Live Validation Pill, phím tắt `Ctrl+S` / `Ctrl+K`, và Copy Markdown Summary.
 - **An toàn DB chỉ đọc 2 lớp & MCP 26 công cụ:** Kiểm tra SQL fail-closed kết hợp transaction read-only (SQLite/PostgreSQL/MySQL), và MCP Stdio/HTTP để AI agents tự tạo test YAML + `$data` tại local ($0 token CI).
 
 ---
@@ -31,21 +31,22 @@
 
 ## Khởi chạy trong 60 giây
 
-> **Yêu cầu:** Node.js `>= 22.5.0` và `pnpm` (trên Windows PowerShell dùng `pnpm.cmd`).
+> **Yêu cầu:** Node.js `>= 22.5.0`
 
 ```bash
-# 1. Cài đặt dependencies & trình duyệt Chromium
+# Cách 1: Dùng trực tiếp qua npx (không cần clone repo)
+npx qakit-pw init --dir ./my-qa --with perf,security
+cd my-qa && npx qakit-pw studio
+
+# Cài rời từng plugin khi cần:
+npm i -D @qakit-pw/mobile @qakit-pw/perf @qakit-pw/security
+npm i -D @qakit-pw/db-postgres @qakit-pw/db-mysql @qakit-pw/db-mssql @qakit-pw/db-oracle @qakit-pw/db-mongodb
+
+# Cách 2: Chạy từ monorepo này (trên Windows dùng pnpm.cmd)
 pnpm install
-npx playwright install chromium
-
-# 2. Kiểm tra lint, build, test và chạy demo đa ứng dụng (Storefront UI + API + SQLite + Admin UI)
-pnpm lint
-pnpm build
-pnpm test
-pnpm --filter @qakit/example-multi-app-demo demo
-
-# 3. Mở Local Visual Studio tại http://127.0.0.1:4320
-node packages/cli/dist/index.js studio --config examples/multi-app-demo/qakit.config.ts --port 4320
+pnpm --filter @qakit-pw/core exec playwright install chromium
+pnpm lint && pnpm build && pnpm test
+pnpm studio
 ```
 
 ## Tài liệu chi tiết (Tiếng Anh chuẩn OSS)

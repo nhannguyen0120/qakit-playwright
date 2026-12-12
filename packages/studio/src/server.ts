@@ -11,6 +11,7 @@ import {
   createWorkspaceFolder,
   deleteWorkspaceAsset,
   formatHtmlReport,
+  formatSarifReport,
   getPlaywrightExecutablePath,
   inferActionCapability,
   type LoadedQakitRuntime,
@@ -22,6 +23,7 @@ import {
   moveOrRenameWorkspaceAsset,
   parseDotEnv,
   parseJsonTestSuite,
+  parseShardSpec,
   parseYamlTestAsset,
   type RunEvent,
   redactSecrets,
@@ -30,7 +32,7 @@ import {
   runTestFolder,
   runTestSuiteFile,
   writeAllureResults,
-} from "@qakit/core";
+} from "@qakit-pw/core";
 import { stringify as stringifyYaml } from "yaml";
 import { StudioHistoryStore } from "./history.js";
 import { StudioRecorderController } from "./recorder.js";
@@ -729,25 +731,54 @@ export async function startStudioServer(
         const appId = urlObj.searchParams.get("app") ?? "";
         const db = runtime.createDbAdapterForApp(appId);
         if (!db) {
-          sendJson(res, 200, { appId, configured: false, tables: [] });
+          sendJson(res, 200, { appId, configured: false, tables: [], dialect: null });
           return;
         }
         try {
-          let rows: Record<string, unknown>[];
-          try {
-            rows = await db.queryAll(
-              "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-            );
-          } catch {
-            rows = await db.queryAll(
-              "SELECT table_name AS name FROM information_schema.tables WHERE table_schema NOT IN ('information_schema', 'pg_catalog', 'mysql', 'performance_schema', 'sys') ORDER BY table_name",
-            );
+          let tables: string[];
+          if (db.listTables) {
+            tables = await db.listTables();
+          } else {
+            let rows: Record<string, unknown>[];
+            try {
+              rows = await db.queryAll(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+              );
+            } catch {
+              rows = await db.queryAll(
+                "SELECT table_name AS name FROM information_schema.tables WHERE table_schema NOT IN ('information_schema', 'pg_catalog', 'mysql', 'performance_schema', 'sys') ORDER BY table_name",
+              );
+            }
+            tables = rows.map((r) => String(r.name));
           }
           sendJson(res, 200, {
             appId,
             configured: true,
-            tables: rows.map((r) => String(r.name)),
+            dialect: db.dialect ?? "sqlite",
+            maxRows: db.maxRows ?? 1000,
+            tables,
           });
+        } finally {
+          await db.close();
+        }
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/db/columns") {
+        const appId = urlObj.searchParams.get("app") ?? "";
+        const table = urlObj.searchParams.get("table") ?? "";
+        if (!table.trim()) {
+          sendJson(res, 400, { error: "Table name is required." });
+          return;
+        }
+        const db = runtime.createDbAdapterForApp(appId);
+        if (!db) {
+          sendJson(res, 400, { error: `No read-only database configured for app "${appId}".` });
+          return;
+        }
+        try {
+          const columns = db.describeTable ? await db.describeTable(table) : [];
+          sendJson(res, 200, { appId, table, dialect: db.dialect ?? "sqlite", columns });
         } finally {
           await db.close();
         }
@@ -757,13 +788,7 @@ export async function startStudioServer(
       if (req.method === "POST" && pathname === "/api/db/query") {
         const body = await readJsonBody<{ appId: string; sql: string; params?: unknown[] }>(req);
         if (typeof body.sql !== "string" || !body.sql.trim()) {
-          sendJson(res, 400, { error: "SQL query string is required." });
-          return;
-        }
-        try {
-          assertReadOnlySql(body.sql);
-        } catch (err) {
-          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { error: "Query string is required." });
           return;
         }
         const db = runtime.createDbAdapterForApp(body.appId);
@@ -774,15 +799,21 @@ export async function startStudioServer(
           return;
         }
         try {
+          if (db.dialect !== "mongodb") {
+            assertReadOnlySql(body.sql);
+          }
           const rows = await db.queryAll(body.sql, body.params ?? []);
           const capped = rows.slice(0, 200);
           const columns = capped[0] ? Object.keys(capped[0]) : [];
           sendJson(res, 200, {
+            dialect: db.dialect ?? "sqlite",
             columns,
             rows: capped,
             totalRows: rows.length,
             truncated: rows.length > 200,
           });
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
         } finally {
           await db.close();
         }
@@ -803,6 +834,7 @@ export async function startStudioServer(
           description: cfg.description ?? "",
           context: cfg.context ?? {},
           db: cfg.db ?? null,
+          dbType: cfg.db?.type ?? (cfg.createDbAdapter ? "custom/plugin" : null),
           capabilities: cfg.capabilities ?? null,
           domainPacks: runtime.registry.getDomainPacksForApp(id).map((p) => ({
             domain: p.domain,
@@ -971,6 +1003,26 @@ export async function startStudioServer(
         return;
       }
 
+      if (req.method === "GET" && pathname === "/api/reports/sarif") {
+        const id = urlObj.searchParams.get("id") ?? "";
+        const records = await history.list();
+        const found = records.find((r) => r.id === id);
+        if (!found) {
+          sendJson(res, 404, { error: "Report record not found." });
+          return;
+        }
+        const sarif = formatSarifReport(found.result);
+        const safeName = found.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24) || "report";
+        res.writeHead(200, {
+          "content-type": "application/sarif+json; charset=utf-8",
+          "content-disposition": `attachment; filename="qakit-security-${safeName}.sarif.json"`,
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
+        res.end(sarif);
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/api/reports/allure") {
         const body = await readJsonBody<{ id?: string; generateHtml?: boolean }>(req);
         const records = await history.list();
@@ -1069,7 +1121,7 @@ export async function startStudioServer(
         const descJson = JSON.stringify(
           body.description ?? `Custom ${appId} action: ${actionName}`,
         );
-        const content = `import { defineAction } from "@qakit/core";
+        const content = `import { defineAction } from "@qakit-pw/core";
 import { z } from "zod";
 
 export const ${exportName} = defineAction({
@@ -1106,7 +1158,16 @@ export const ${exportName} = defineAction({
           return;
         }
         const safePath = resolveSafePath(runtime.workspaceRoot, rel);
-        const buf = await fs.readFile(safePath);
+        let buf: Buffer;
+        try {
+          buf = await fs.readFile(safePath);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+            sendJson(res, 404, { error: "Artifact file not found." });
+            return;
+          }
+          throw err;
+        }
         res.writeHead(200, {
           "content-type": /\.png$/i.test(rel) ? "image/png" : "image/jpeg",
           "cache-control": "no-store",
@@ -1122,6 +1183,9 @@ export const ${exportName} = defineAction({
           caseIndex?: number;
           env?: string;
           workers?: number;
+          tags?: string[];
+          excludeTags?: string[];
+          shard?: string;
           browserType?: "chromium" | "firefox" | "webkit";
           headed?: boolean;
           slowMo?: number;
@@ -1175,9 +1239,18 @@ export const ${exportName} = defineAction({
             await history.append(folderRes);
             sendEvent("complete", folderRes);
           } else if (safeTarget.endsWith(".json")) {
+            const parsedShard =
+              typeof body.shard === "string" && body.shard.trim()
+                ? parseShardSpec(body.shard.trim())
+                : undefined;
             const result = await runTestSuiteFile(runtime, safeTarget, {
               ...runOpts,
               workers: body.workers,
+              ...(Array.isArray(body.tags) && body.tags.length > 0 ? { tags: body.tags } : {}),
+              ...(Array.isArray(body.excludeTags) && body.excludeTags.length > 0
+                ? { excludeTags: body.excludeTags }
+                : {}),
+              ...(parsedShard ? { shard: parsedShard } : {}),
             });
             await history.append(result);
             sendEvent("complete", result);

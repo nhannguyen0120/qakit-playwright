@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { redactSecrets } from "../security/secret-redactor.js";
 import type { SuiteRunResult } from "./suite-runner.js";
 import type { TestRunResult } from "./test-runner.js";
 
@@ -64,6 +65,84 @@ export function formatConsoleReport(result: TestRunResult | SuiteRunResult): str
 
 export function formatJsonReport(result: TestRunResult | SuiteRunResult): string {
   return JSON.stringify(result, null, 2);
+}
+
+/**
+ * Exports all Security findings from a test/suite run in SARIF 2.1.0 format
+ * (for GitHub Code Scanning / DevSecOps CI pipelines).
+ */
+export function formatSarifReport(result: TestRunResult | SuiteRunResult): string {
+  const tests = "results" in result ? result.results : [result];
+  const rulesMap = new Map<string, { id: string; name: string; defaultSeverity: string }>();
+  const results: Array<Record<string, unknown>> = [];
+
+  const toSarifLevel = (sev: string): "error" | "warning" | "note" => {
+    if (sev === "critical" || sev === "high") return "error";
+    if (sev === "medium") return "warning";
+    return "note";
+  };
+
+  for (const tc of tests) {
+    const allSteps = [...(tc.beforeSteps ?? []), ...tc.steps, ...(tc.afterSteps ?? [])];
+    for (const s of allSteps) {
+      for (const f of s.report?.findings ?? []) {
+        if (!rulesMap.has(f.ruleId)) {
+          rulesMap.set(f.ruleId, {
+            id: f.ruleId,
+            name: f.title,
+            defaultSeverity: toSarifLevel(f.severity),
+          });
+        }
+        results.push({
+          ruleId: f.ruleId,
+          level: toSarifLevel(f.severity),
+          message: {
+            text: `${f.title}${f.detail ? `: ${f.detail}` : ""} (${f.target})`,
+          },
+          locations: [
+            {
+              physicalLocation: {
+                artifactLocation: { uri: tc.filePath.replaceAll("\\", "/") },
+              },
+              logicalLocations: [
+                {
+                  name: `${tc.name} :: #${s.index + 1} ${s.action}`,
+                  fullyQualifiedName: f.target,
+                },
+              ],
+            },
+          ],
+          properties: {
+            severity: f.severity,
+            app: tc.app,
+            action: s.action,
+          },
+        });
+      }
+    }
+  }
+
+  const sarif = redactSecrets({
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "qakit-security",
+            informationUri: "https://github.com/nhannguyen0120/qakit-playwright",
+            rules: Array.from(rulesMap.values()).map((r) => ({
+              id: r.id,
+              name: r.name,
+              defaultConfiguration: { level: r.defaultSeverity },
+            })),
+          },
+        },
+        results,
+      },
+    ],
+  });
+  return JSON.stringify(sarif, null, 2);
 }
 
 export function formatJunitXmlReport(result: TestRunResult | SuiteRunResult): string {
@@ -245,6 +324,30 @@ export function formatHtmlReport(result: TestRunResult | SuiteRunResult): string
         const hasOutput = s.output !== undefined;
         const stepShotUri = readInlineScreenshotDataUri(s.screenshotPath);
         const detailParts: string[] = [];
+        if (s.report) {
+          const metricsHtml = s.report.metrics
+            ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">${Object.entries(
+                s.report.metrics,
+              )
+                .map(
+                  ([k, v]) =>
+                    `<span class="badge" style="background:rgba(88,166,255,.15);color:var(--accent)">${escapeHtml(k)}: ${escapeHtml(String(v))}</span>`,
+                )
+                .join("")}</div>`
+            : "";
+          const findingsHtml =
+            s.report.findings && s.report.findings.length > 0
+              ? `<table><thead><tr><th>Severity</th><th>Rule</th><th>Title</th><th>Target</th></tr></thead><tbody>${s.report.findings
+                  .map(
+                    (f) =>
+                      `<tr><td><span class="badge ${f.severity === "critical" || f.severity === "high" ? "fail" : "pass"}">${escapeHtml(f.severity.toUpperCase())}</span></td><td><code>${escapeHtml(f.ruleId)}</code></td><td>${escapeHtml(f.title)}${f.detail ? ` — ${escapeHtml(f.detail)}` : ""}</td><td><code>${escapeHtml(f.target)}</code></td></tr>`,
+                  )
+                  .join("")}</tbody></table>`
+              : "";
+          detailParts.push(
+            `<div class="ev-lbl">${escapeHtml(s.report.kind.toUpperCase())} Telemetry — ${escapeHtml(s.report.summary)}</div>${metricsHtml}${findingsHtml}`,
+          );
+        }
         if (hasInput) {
           detailParts.push(
             `<div class="ev-lbl">Input Parameters (redacted)</div><pre class="ev-pre">${escapeHtml(JSON.stringify(s.input, null, 2))}</pre>`,

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { redactSecrets, type SuiteRunResult, type TestRunResult } from "@qakit/core";
+import { redactSecrets, type SuiteRunResult, type TestRunResult } from "@qakit-pw/core";
 
 export interface StoredRunRecord {
   readonly id: string;

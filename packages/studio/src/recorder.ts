@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
-import type { LoadedQakitRuntime } from "@qakit/core";
+import type { LoadedQakitRuntime } from "@qakit-pw/core";
 import {
   type TranspiledYamlStep,
   transpilePlaywrightCodegenToYamlSteps,
