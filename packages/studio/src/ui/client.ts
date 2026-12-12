@@ -67,14 +67,90 @@ export function renderStudioClientScript(): string {
       expandedSteps: {},
       liveLogs: [],
       liveRunning: false,
-      // Modal targets
+      // Modal targets & UX state
       activeParamTarget: null,
+      activeRunId: '',
+      liveStepStates: {},
+      apiResponses: {},
+      stepErrors: {},
+      collapsedOptional: {},
+      insertAt: null,
+      suiteDirty: false,
+      dataDirty: false,
+      envDirty: false,
+      treeFilter: '',
+      reportCaseFilter: '',
+      reportFailedOnly: false,
+      compareReportId: '',
+      dbHistory: [],
+      dbSelectedTable: '',
+      dbConfigured: true,
+      secSeverityFilter: 'all',
+      cmdkIdx: 0,
+      tokIdx: 0,
+      suggestIdx: 0,
     };
+
+    function hasAnyDirty() {
+      return Boolean(state.tcDirty || state.suiteDirty || state.dataDirty || state.envDirty);
+    }
+
+    async function confirmDiscardDirty() {
+      if (!hasAnyDirty()) return true;
+      const dirtyTabs = [];
+      if (state.tcDirty) dirtyTabs.push('Test Case');
+      if (state.suiteDirty) dirtyTabs.push('Suite');
+      if (state.dataDirty) dirtyTabs.push('Test Data');
+      if (state.envDirty) dirtyTabs.push('.env');
+      const ok = await openConfirmDialog('Unsaved Changes', 'Discard unsaved edits in ' + dirtyTabs.join(', ') + '?', 'Discard', true);
+      if (ok) {
+        state.tcDirty = false;
+        state.suiteDirty = false;
+        state.dataDirty = false;
+        state.envDirty = false;
+      }
+      return ok;
+    }
+
+    window.addEventListener('beforeunload', (e) => {
+      if (hasAnyDirty()) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
+
+    function updateEnvBasePill() {
+      const pill = document.getElementById('env-base-pill');
+      if (!pill || !state.meta) return;
+      const appCfg = (state.meta.apps || []).find(a => a.id === state.selectedApp) || (state.meta.apps || [])[0];
+      const appId = appCfg ? appCfg.id : state.selectedApp;
+      const envOverride = state.selectedEnv ? state.meta.envBaseUrls?.[state.selectedEnv]?.[appId] : '';
+      const base = envOverride || (appCfg ? appCfg.baseUrl : '');
+      if (base) {
+        pill.style.display = 'inline-flex';
+        pill.textContent = (state.selectedEnv ? state.selectedEnv + ': ' : '') + base;
+      } else {
+        pill.style.display = 'none';
+      }
+    }
 
     function escapeHtml(val) {
       return String(val ?? '')
         .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
         .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+    }
+
+    function toRelativeArtifactPath(rawPath) {
+      const normalized = String(rawPath || '').replace(/\\\\/g, '/');
+      const root = String(state.meta.workspaceRoot || '').replace(/\\\\/g, '/').replace(/\\/+$/, '');
+      if (root && normalized.toLowerCase().startsWith(root.toLowerCase() + '/')) {
+        return normalized.slice(root.length + 1);
+      }
+      const qakitIdx = normalized.toLowerCase().indexOf('/.qakit/');
+      if (qakitIdx !== -1) {
+        return normalized.slice(qakitIdx + 1);
+      }
+      return normalized.replace(/^\\/+/, '');
     }
 
     function showToast(msg) {
@@ -252,7 +328,8 @@ export function renderStudioClientScript(): string {
         .join('');
       state.selectedApp = state.meta.apps[0]?.id || '';
       appSel.value = state.selectedApp;
-      state.recUrl = state.selectedApp ? '/' + state.selectedApp : '/';
+      state.recUrl = state.meta.apps[0]?.baseUrl || '/';
+      updateEnvBasePill();
 
       const envSel = document.getElementById('global-env');
       envSel.innerHTML = '<option value="">default</option>' +
@@ -275,6 +352,7 @@ export function renderStudioClientScript(): string {
     }
 
     async function switchTab(tab) {
+      if (tab !== state.tab && !(await confirmDiscardDirty())) return;
       clearError();
       state.tab = tab;
       state.activeTracePath = '';
@@ -321,16 +399,35 @@ export function renderStudioClientScript(): string {
     }
 
     // --- Live Run ---
+    async function cancelActiveRun() {
+      if (!state.liveRunning) return;
+      await api('/api/run/cancel', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ runId: state.activeRunId || undefined }),
+      }).catch(() => {});
+      showToast('Cancelling active run...');
+    }
+
     async function runTarget(targetPath, caseIndex, extraOpts) {
+      if (state.liveRunning) {
+        showToast('A run is already in progress. Cancel it first.');
+        return;
+      }
       clearError();
       state.activeTracePath = '';
       state.reportSubTab = 'overview';
       state.liveLogs = [{ status: '', text: 'Running ' + targetPath + (caseIndex !== undefined ? ' (case #' + (caseIndex + 1) + ')' : '') + '...' }];
+      state.liveStepStates = {};
+      state.activeRunId = '';
       state.liveRunning = true;
-      state.tab = 'report';
-      document.querySelectorAll('[data-nav]').forEach(el => {
-        el.classList.toggle('active', el.getAttribute('data-nav') === 'report');
-      });
+      const stayInTc = state.tab === 'testcase' && (!extraOpts || extraOpts.stayInTab !== false);
+      if (!stayInTc) {
+        state.tab = 'report';
+        document.querySelectorAll('[data-nav]').forEach(el => {
+          el.classList.toggle('active', el.getAttribute('data-nav') === 'report');
+        });
+      }
       render();
 
       const runOpts = state.runMode === 'debug'
@@ -381,8 +478,15 @@ export function renderStudioClientScript(): string {
             if (!dataMatch) continue;
             const ev = evMatch?.[1]?.trim();
             const data = JSON.parse(dataMatch[1]);
-            if (ev === 'run-event' && data.type === 'step:end') {
+            if (ev === 'run-meta' && data.runId) {
+              state.activeRunId = data.runId;
+            } else if (ev === 'run-event' && data.type === 'step:start') {
+              const sk = (data.phase || 'steps') + ':' + data.stepIndex;
+              state.liveStepStates[sk] = { status: 'running', action: data.action };
+            } else if (ev === 'run-event' && data.type === 'step:end') {
               const s = data.step;
+              const sk = (data.phase || 'steps') + ':' + s.index;
+              state.liveStepStates[sk] = { status: s.status === 'passed' ? 'pass' : 'fail', durationMs: s.durationMs, error: s.error };
               const prefix = data.phase === 'beforeSteps' ? '[BEFORE ' : (data.phase === 'afterSteps' ? '[AFTER ' : '[');
               const capTag = (s.capability || data.capability) ? ' [' + (s.capability || data.capability) + ']' : '';
               state.liveLogs.push({
@@ -408,6 +512,7 @@ export function renderStudioClientScript(): string {
         }
       } finally {
         state.liveRunning = false;
+        state.activeRunId = '';
       }
       const repRes = await api('/api/reports');
       state.reports = repRes.reports;
@@ -541,6 +646,7 @@ export function renderStudioClientScript(): string {
     }
 
     async function openTestCase(rel) {
+      if (rel !== state.tcPath && !(await confirmDiscardDirty())) return;
       const res = await api('/api/test?path=' + encodeURIComponent(rel));
       state.tcPath = rel;
       state.tcAsset = res.asset || res.testCase;
@@ -553,9 +659,14 @@ export function renderStudioClientScript(): string {
       state.tcRaw = res.rawYaml;
       state.tcDataKeys = res.dataKeys || [];
       state.tcDirty = false;
+      state.liveStepStates = {};
+      state.stepErrors = {};
+      state.apiResponses = {};
+      state.insertAt = null;
       if (state.tcAsset.app && state.tcAsset.app !== state.selectedApp) {
         state.selectedApp = state.tcAsset.app;
         document.getElementById('global-app').value = state.selectedApp;
+        updateEnvBasePill();
         await loadActions(state.selectedApp);
       }
     }
@@ -568,10 +679,21 @@ export function renderStudioClientScript(): string {
       return getActionMeta(actionId)?.jsonSchema || {};
     }
 
-    function getMissingRequiredFields(step) {
+    function getStepErrKey(phase, idx, k) {
+      return phase + ':' + idx + ':' + k;
+    }
+
+    function getMissingRequiredFields(step, phase, idx) {
       const schema = getActionSchema(step.action);
       const req = schema.required || [];
-      return req.filter(k => step.with?.[k] === undefined || step.with?.[k] === '');
+      const missing = req.filter(k => step.with?.[k] === undefined || step.with?.[k] === '');
+      if (phase !== undefined && idx !== undefined) {
+        const prefix = phase + ':' + idx + ':';
+        for (const [ek, ev] of Object.entries(state.stepErrors)) {
+          if (ek.startsWith(prefix) && ev) missing.push(ek.slice(prefix.length) + ' (invalid)');
+        }
+      }
+      return missing;
     }
 
     function getCasePhaseList(activeCase, phase) {
@@ -580,54 +702,306 @@ export function renderStudioClientScript(): string {
       return (activeCase.steps = activeCase.steps || []);
     }
 
+    function extractUrlPathParamNames(url) {
+      const out = [];
+      const str = String(url || '');
+      for (const m of str.matchAll(/\\{([a-zA-Z0-9_]+)\\}/g)) {
+        if (m[1] && !out.includes(m[1])) out.push(m[1]);
+      }
+      for (const m of str.matchAll(/(?:^|\\/)\\:([a-zA-Z0-9_]+)(?=\\/|$|\\?)/g)) {
+        if (m[1] && !out.includes(m[1])) out.push(m[1]);
+      }
+      return out;
+    }
+
+    function parseCurlCommand(raw) {
+      const text = String(raw || '').trim();
+      if (!text) throw new Error('Paste a cURL command first.');
+      const tokens = [];
+      let cur = '';
+      let q = '';
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === '\\\\' && text[i + 1] === '\\n') { i++; continue; }
+        if (q) {
+          if (ch === q && text[i - 1] !== '\\\\') { q = ''; }
+          else { cur += ch; }
+        } else if (ch === '"' || ch === "'") {
+          q = ch;
+        } else if (/\\s/.test(ch)) {
+          if (cur) { tokens.push(cur); cur = ''; }
+        } else {
+          cur += ch;
+        }
+      }
+      if (cur) tokens.push(cur);
+      let method = '';
+      let url = '';
+      const headers = {};
+      const form = {};
+      let bodyVal;
+      for (let i = 0; i < tokens.length; i++) {
+        const t = tokens[i];
+        if (t === 'curl') continue;
+        if ((t === '-X' || t === '--request') && tokens[i + 1]) {
+          method = tokens[++i].toUpperCase();
+        } else if ((t === '-H' || t === '--header') && tokens[i + 1]) {
+          const h = tokens[++i];
+          const sep = h.indexOf(':');
+          if (sep > 0) headers[h.slice(0, sep).trim()] = h.slice(sep + 1).trim();
+        } else if ((t === '-d' || t === '--data' || t === '--data-raw' || t === '--data-binary') && tokens[i + 1]) {
+          const rawBody = tokens[++i];
+          try { bodyVal = JSON.parse(rawBody); } catch { bodyVal = rawBody; }
+        } else if ((t === '-F' || t === '--form') && tokens[i + 1]) {
+          const f = tokens[++i];
+          const sep = f.indexOf('=');
+          if (sep > 0) form[f.slice(0, sep).trim()] = f.slice(sep + 1);
+        } else if ((t === '-u' || t === '--user') && tokens[i + 1]) {
+          headers.Authorization = 'Basic ' + btoa(tokens[++i]);
+        } else if (t === '--url' && tokens[i + 1]) {
+          url = tokens[++i];
+        } else if (!t.startsWith('-') && /^https?:\\/\\//i.test(t)) {
+          url = t;
+        } else if (!t.startsWith('-') && !url && t.startsWith('/')) {
+          url = t;
+        }
+      }
+      if (!url) throw new Error('Could not find URL in cURL command.');
+      const params = {};
+      try {
+        const u = new URL(url, 'http://placeholder.local');
+        u.searchParams.forEach((v, k) => { params[k] = v; });
+        if (url.includes('?')) {
+          url = url.startsWith('http') ? (u.origin + u.pathname) : u.pathname;
+        }
+      } catch {}
+      if (!method) method = (bodyVal !== undefined || Object.keys(form).length > 0) ? 'POST' : 'GET';
+      const stepWith = { method, url };
+      if (Object.keys(params).length) stepWith.params = params;
+      if (Object.keys(headers).length) stepWith.headers = headers;
+      if (bodyVal !== undefined) stepWith.body = bodyVal;
+      if (Object.keys(form).length) stepWith.form = form;
+      return { name: method + ' ' + url, action: 'api.request', with: stepWith };
+    }
+
+    function renderParamControl(phase, idx, step, k, propSchema, isReq) {
+      const val = step.with?.[k];
+      const desc = propSchema?.description ? ' title="' + escapeHtml(propSchema.description) + '"' : '';
+      const errMsg = state.stepErrors[getStepErrKey(phase, idx, k)] || '';
+      const isKvMap =
+        step.action === 'api.request' && (k === 'headers' || k === 'params' || k === 'pathParams' || k === 'form' || k === 'multipart')
+        || (propSchema?.type === 'object' && propSchema?.additionalProperties && !propSchema?.properties);
+
+      // 1. Key-Value Table for records (headers, params, pathParams, form, multipart)
+      if (isKvMap) {
+        const obj = (val && typeof val === 'object' && !Array.isArray(val)) ? val : {};
+        const entries = Object.entries(obj);
+        const pathHintBtn = (step.action === 'api.request' && k === 'pathParams')
+          ? '<button type="button" class="icon-btn" data-sync-pathparams="' + phase + ':' + idx + '">Sync :id / {id} from URL</button>'
+          : '';
+        const rowsHtml = entries.map(([ek, ev], rIdx) =>
+          '<div class="kv-row">' +
+            '<input type="checkbox" checked disabled title="Active" />' +
+            '<input data-kv-key="' + phase + ':' + idx + ':' + escapeHtml(k) + ':' + rIdx + '" value="' + escapeHtml(ek) + '" placeholder="Key" />' +
+            '<div class="input-row">' +
+              '<input data-kv-val="' + phase + ':' + idx + ':' + escapeHtml(k) + ':' + rIdx + '" value="' + escapeHtml(ev ?? '') + '" placeholder="Value or $data/$vars/$env" />' +
+              '<button type="button" class="icon-btn" title="Insert variable" data-tok-kv="' + phase + ':' + idx + ':' + escapeHtml(k) + ':' + escapeHtml(ek) + '">{$}</button>' +
+            '</div>' +
+            '<button type="button" class="danger icon-btn" data-kv-del="' + phase + ':' + idx + ':' + escapeHtml(k) + ':' + rIdx + '" title="Remove row">×</button>' +
+          '</div>'
+        ).join('');
+        return '<div class="field" style="grid-column:span 2"><label><span>' + escapeHtml(k) + (isReq ? ' *' : '') + '</span>' +
+          (propSchema?.description ? '<span style="font-weight:400;color:var(--muted);font-size:10px;margin-left:6px">' + escapeHtml(propSchema.description) + '</span>' : '') +
+          '</label>' +
+          '<div class="kv-table">' +
+            (rowsHtml || '<div style="font-size:11px;color:var(--muted)">No ' + escapeHtml(k) + ' entries.</div>') +
+            '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+              '<button type="button" class="icon-btn" data-kv-add="' + phase + ':' + idx + ':' + escapeHtml(k) + '">+ Add ' + escapeHtml(k) + '</button>' +
+              pathHintBtn +
+            '</div>' +
+          '</div></div>';
+      }
+
+      // 2. api.request Auth helper
+      if (step.action === 'api.request' && k === 'auth') {
+        const auth = (val && typeof val === 'object') ? val : { type: 'none' };
+        const aType = auth.type || 'none';
+        let extraAuth = '';
+        if (aType === 'bearer') {
+          extraAuth = '<input data-auth-field="' + phase + ':' + idx + ':token" value="' + escapeHtml(auth.token || '') + '" placeholder="Bearer token or $vars.login.body.token" />';
+        } else if (aType === 'basic') {
+          extraAuth = '<input data-auth-field="' + phase + ':' + idx + ':username" value="' + escapeHtml(auth.username || '') + '" placeholder="Username" />' +
+            '<input type="password" data-auth-field="' + phase + ':' + idx + ':password" value="' + escapeHtml(auth.password || '') + '" placeholder="Password or $env.API_PASS" />';
+        } else if (aType === 'apikey') {
+          extraAuth = '<input data-auth-field="' + phase + ':' + idx + ':headerName" value="' + escapeHtml(auth.headerName || 'X-Api-Key') + '" placeholder="Header (X-Api-Key)" />' +
+            '<input data-auth-field="' + phase + ':' + idx + ':value" value="' + escapeHtml(auth.value || '') + '" placeholder="API key or $env.API_KEY" />';
+        }
+        return '<div class="field" style="grid-column:span 2"><label>auth (auto-injected into Authorization/header)</label>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+            '<select data-auth-type="' + phase + ':' + idx + '" style="min-width:130px">' +
+              ['none', 'bearer', 'basic', 'apikey'].map(t => '<option value="' + t + '"' + (aType === t ? ' selected' : '') + '>' + t + '</option>').join('') +
+            '</select>' + extraAuth +
+          '</div></div>';
+      }
+
+      // 3. Enum dropdown
+      if (Array.isArray(propSchema?.enum) && propSchema.enum.length > 0) {
+        const curVal = val ?? '';
+        const optsHtml = (isReq ? '' : '<option value="">(unset)</option>') +
+          propSchema.enum.map(ev => '<option value="' + escapeHtml(ev) + '"' + (String(curVal) === String(ev) ? ' selected' : '') + '>' + escapeHtml(ev) + '</option>').join('');
+        return '<div class="field"' + desc + '><label><span>' + escapeHtml(k) + (isReq ? ' *' : '') + '</span></label>' +
+          '<select data-phase="' + phase + '" data-step="' + idx + '" data-param-enum="' + escapeHtml(k) + '">' + optsHtml + '</select></div>';
+      }
+
+      // 4. Boolean selector
+      if (propSchema?.type === 'boolean') {
+        const bStr = val === true ? 'true' : (val === false ? 'false' : '');
+        return '<div class="field"' + desc + '><label><span>' + escapeHtml(k) + (isReq ? ' *' : '') + '</span></label>' +
+          '<select data-phase="' + phase + '" data-step="' + idx + '" data-param-bool="' + escapeHtml(k) + '">' +
+            '<option value=""' + (bStr === '' ? ' selected' : '') + '>(unset)</option>' +
+            '<option value="true"' + (bStr === 'true' ? ' selected' : '') + '>true</option>' +
+            '<option value="false"' + (bStr === 'false' ? ' selected' : '') + '>false</option>' +
+          '</select></div>';
+      }
+
+      // 5. Multi-line JSON editor (body, jsonBody, stages, capabilities, or object/array)
+      const isJsonField = k === 'body' || k === 'jsonBody' || k === 'stages' || k === 'capabilities' || propSchema?.type === 'array' || (propSchema?.type === 'object' && propSchema?.properties) || (typeof val === 'object' && val !== null && k !== 'selector' && k !== 'source' && k !== 'target');
+      if (isJsonField) {
+        const jsonStr = typeof val === 'string' ? val : (val !== undefined ? JSON.stringify(val, null, 2) : '');
+        return '<div class="field" style="grid-column:span 2"' + desc + '><label><span>' + escapeHtml(k) + (isReq ? ' *' : '') + '</span>' +
+          '<span style="display:inline-flex;gap:4px"><button type="button" class="icon-btn" data-json-fmt="' + phase + ':' + idx + ':' + escapeHtml(k) + '">Format JSON</button><button type="button" class="icon-btn" data-tok-phase="' + phase + '" data-tok-step="' + idx + '" data-tok-param="' + escapeHtml(k) + '">{$}</button></span></label>' +
+          '<textarea class="param-json" data-phase="' + phase + '" data-step="' + idx + '" data-param-json="' + escapeHtml(k) + '" placeholder="{ ... } or $data.*">' + escapeHtml(jsonStr) + '</textarea>' +
+          (errMsg ? '<div class="param-err">' + escapeHtml(errMsg) + '</div>' : '') +
+        '</div>';
+      }
+
+      // 6. Number / Integer input (still allows $token strings via {$} button)
+      if (propSchema?.type === 'number' || propSchema?.type === 'integer') {
+        const strVal = val ?? '';
+        return '<div class="field"' + desc + '><label><span>' + escapeHtml(k) + (isReq ? ' *' : '') + '</span></label>' +
+          '<div class="input-row">' +
+            '<input data-phase="' + phase + '" data-step="' + idx + '" data-param-num="' + escapeHtml(k) + '" value="' + escapeHtml(strVal) + '" placeholder="' + escapeHtml(propSchema?.default ?? 'number or $data.*') + '" />' +
+            '<button type="button" class="icon-btn" title="Insert $data / $vars / $env" data-tok-phase="' + phase + '" data-tok-step="' + idx + '" data-tok-param="' + escapeHtml(k) + '">{$}</button>' +
+          '</div>' + (errMsg ? '<div class="param-err">' + escapeHtml(errMsg) + '</div>' : '') + '</div>';
+      }
+
+      // 7. Standard String / Locator input (NEVER auto-coerces "00123" or "true")
+      const strVal = typeof val === 'object' && val !== null ? JSON.stringify(val) : (val ?? '');
+      const isSel = k === 'selector' || k === 'source' || k === 'target' || /locator|selector/i.test(k);
+      return '<div class="field"' + desc + '><label><span>' + escapeHtml(k) + (isReq ? ' *' : '') + '</span></label>' +
+        '<div class="input-row">' +
+          '<input data-phase="' + phase + '" data-step="' + idx + '" data-param-str="' + escapeHtml(k) + '" value="' + escapeHtml(strVal) + '" placeholder="' + escapeHtml(propSchema?.description || '') + '" />' +
+          '<button type="button" class="icon-btn" title="Insert $data / $vars / $env" data-tok-phase="' + phase + '" data-tok-step="' + idx + '" data-tok-param="' + escapeHtml(k) + '">{$}</button>' +
+          (isSel ? '<button type="button" class="icon-btn" title="Unified Locator Builder" data-loc-phase="' + phase + '" data-loc-step="' + idx + '" data-loc-param="' + escapeHtml(k) + '">⌖</button>' : '') +
+        '</div></div>';
+    }
+
     function renderStepCards(list, phase) {
       const phaseTag = phase === 'beforeSteps' ? '[BEFORE] ' : (phase === 'afterSteps' ? '[AFTER] ' : '');
       return list.map((step, idx) => {
         const meta = getActionMeta(step.action);
         const schema = meta?.jsonSchema || {};
         const props = schema.properties || {};
-        const missing = getMissingRequiredFields(step);
+        const reqList = schema.required || [];
+        const missing = getMissingRequiredFields(step, phase, idx);
         const keys = Array.from(new Set([...Object.keys(props), ...Object.keys(step.with || {})]));
         const presetEntries = Object.entries(meta?.presets || {});
         const capChip = meta?.capability ? '<span class="chip">' + escapeHtml(meta.capability) + '</span>' : '';
         const riskChip = (meta?.riskLevel && meta.riskLevel !== 'safe') ? '<span class="chip warn">' + escapeHtml(meta.riskLevel) + '</span>' : '';
+        const liveSt = state.liveStepStates[phase + ':' + idx];
+        const liveClass = liveSt ? (liveSt.status === 'running' ? 'running ' : (liveSt.status === 'pass' ? 'step-pass ' : 'step-fail ')) : '';
+        const liveChip = liveSt ? '<span class="chip ' + (liveSt.status === 'pass' ? 'pass' : (liveSt.status === 'fail' ? 'fail' : 'app')) + '">' + escapeHtml(liveSt.status === 'running' ? 'running...' : (liveSt.status + ' · ' + liveSt.durationMs + 'ms')) + '</span>' : '';
         const presetBar = presetEntries.length > 0
           ? '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px"><span style="font-size:11px;color:var(--muted)">Presets:</span>' +
               presetEntries.map(([pName]) => '<button type="button" class="chip chip-btn" data-preset-phase="' + phase + '" data-preset-step="' + idx + '" data-preset-name="' + escapeHtml(pName) + '">' + escapeHtml(pName) + '</button>').join('') +
             '</div>'
           : '';
-        let html = '<div class="step-card ' + (phase === 'afterSteps' ? 'teardown ' : '') + (missing.length ? 'invalid' : '') + '" draggable="true" data-drag-phase="' + phase + '" data-drag-idx="' + idx + '">' +
+
+        const primaryKeys = [];
+        const optionalKeys = [];
+        for (const k of keys) {
+          const hasVal = step.with && step.with[k] !== undefined && step.with[k] !== '';
+          const isAlwaysPrimary = reqList.includes(k) || hasVal || (step.action === 'api.request' && (k === 'params' || k === 'headers' || k === 'body' || k === 'pathParams'));
+          if (isAlwaysPrimary) primaryKeys.push(k);
+          else optionalKeys.push(k);
+        }
+
+        const apiSendBtn = step.action === 'api.request'
+          ? '<button type="button" class="primary icon-btn" data-api-send="' + phase + ':' + idx + '" title="Send HTTP request now">Send ▶</button>'
+          : '';
+        const stepRunBtns = (phase === 'steps')
+          ? '<button type="button" class="icon-btn" data-run-step="' + idx + '" title="Run only this step">▶1</button>' +
+            '<button type="button" class="icon-btn" data-run-to-step="' + idx + '" title="Run up to this step">▶To</button>'
+          : '';
+        const disBtn = '<button type="button" class="icon-btn" data-step-disable="' + phase + ':' + idx + '" title="' + (step.disabled ? 'Enable step' : 'Disable/skip step') + '">' + (step.disabled ? 'Enable' : 'Skip') + '</button>';
+
+        let html = '<div class="step-card ' + (step.disabled ? 'teardown ' : '') + liveClass + (phase === 'afterSteps' ? 'teardown ' : '') + (missing.length ? 'invalid' : '') + '" style="' + (step.disabled ? 'opacity:0.58;' : '') + '" draggable="true" data-drag-phase="' + phase + '" data-drag-idx="' + idx + '">' +
           '<div class="step-head">' +
             '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
               '<span class="drag-handle" title="Drag to reorder">⋮⋮</span>' +
               '<span class="step-title">' + phaseTag + '#' + (idx + 1) + ' ' + escapeHtml(step.action) + '</span>' +
-              capChip + riskChip +
-              (missing.length ? '<span class="chip warn">Missing: ' + escapeHtml(missing.join(', ')) + '</span>' : '<span class="chip pass">valid</span>') +
+              (step.disabled ? '<span class="chip warn">DISABLED</span>' : '') +
+              capChip + riskChip + liveChip +
+              (missing.length ? '<span class="chip warn">Invalid/Missing: ' + escapeHtml(missing.join(', ')) + '</span>' : '<span class="chip pass">valid</span>') +
             '</div>' +
-            '<div style="display:flex;gap:4px">' +
+            '<div style="display:flex;gap:4px;flex-wrap:wrap">' +
+              apiSendBtn + stepRunBtns + disBtn +
+              '<button type="button" data-insert-after="' + phase + ':' + idx + '" class="icon-btn" title="Insert step below">+ Below</button>' +
               '<button type="button" data-phase="' + phase + '" data-dup="' + idx + '" class="icon-btn" title="Duplicate step" aria-label="Duplicate step">⧉</button>' +
               '<button type="button" data-phase="' + phase + '" data-up="' + idx + '" class="icon-btn" title="Move step up" aria-label="Move step up">↑</button>' +
               '<button type="button" data-phase="' + phase + '" data-down="' + idx + '" class="icon-btn" title="Move step down" aria-label="Move step down">↓</button>' +
               '<button type="button" class="danger icon-btn" data-phase="' + phase + '" data-del="' + idx + '" title="Delete step" aria-label="Delete step">×</button>' +
             '</div>' +
           '</div>' +
+          (meta?.description ? '<div style="font-size:11px;color:var(--muted);margin-bottom:6px">' + escapeHtml(meta.description) + '</div>' : '') +
           presetBar +
           '<div class="field-grid">' +
             '<div class="field"><label>step name</label><input data-phase="' + phase + '" data-step="' + idx + '" data-sname="1" value="' + escapeHtml(step.name || '') + '" /></div>' +
             '<div class="field"><label>saveAs (creates $vars.*)</label><input data-phase="' + phase + '" data-step="' + idx + '" data-saveas="1" value="' + escapeHtml(step.saveAs || '') + '" /></div>';
-        for (const k of keys) {
-          const val = step.with?.[k];
-          const strVal = typeof val === 'object' && val !== null ? JSON.stringify(val) : (val ?? '');
-          const isReq = (schema.required || []).includes(k);
-          const isSel = k === 'selector' || k === 'source' || k === 'target';
-          html += '<div class="field"><label><span>' + escapeHtml(k) + (isReq ? ' *' : '') + '</span></label>' +
-            '<div class="input-row">' +
-              '<input data-phase="' + phase + '" data-step="' + idx + '" data-param="' + escapeHtml(k) + '" value="' + escapeHtml(strVal) + '" />' +
-              '<button class="icon-btn" title="Insert $data / $vars / $env" data-tok-phase="' + phase + '" data-tok-step="' + idx + '" data-tok-param="' + escapeHtml(k) + '">{$}</button>' +
-              (isSel ? '<button class="icon-btn" title="Smart Playwright Locator Helper" data-loc-phase="' + phase + '" data-loc-step="' + idx + '" data-loc-param="' + escapeHtml(k) + '">⌖</button>' : '') +
-            '</div></div>';
+
+        for (const k of primaryKeys) {
+          html += renderParamControl(phase, idx, step, k, props[k], reqList.includes(k));
         }
-        html += '</div></div>';
+        html += '</div>';
+
+        // Optional fields + step-level execution options (timeoutMs, retry, retryDelayMs, continueOnError)
+        const hasStepOpts = Boolean(step.timeoutMs || step.retry || step.retryDelayMs || step.continueOnError);
+        const optCount = optionalKeys.length + 4;
+        html += '<details style="margin-top:8px"' + (hasStepOpts ? ' open' : '') + '>' +
+          '<summary style="font-size:11px;color:var(--muted);cursor:pointer;user-select:none">Optional fields &amp; step execution options (' + optCount + ')</summary>' +
+          '<div class="field-grid" style="margin-top:8px">' +
+            optionalKeys.map(k => renderParamControl(phase, idx, step, k, props[k], false)).join('') +
+            '<div class="field"><label>step timeoutMs</label><input type="number" min="1" data-step-opt="' + phase + ':' + idx + ':timeoutMs" value="' + escapeHtml(step.timeoutMs ?? '') + '" placeholder="30000" /></div>' +
+            '<div class="field"><label>retry count (0-5)</label><input type="number" min="0" max="5" data-step-opt="' + phase + ':' + idx + ':retry" value="' + escapeHtml(step.retry ?? '') + '" placeholder="0" /></div>' +
+            '<div class="field"><label>retryDelayMs</label><input type="number" min="0" data-step-opt="' + phase + ':' + idx + ':retryDelayMs" value="' + escapeHtml(step.retryDelayMs ?? '') + '" placeholder="500" /></div>' +
+            '<div class="field"><label>continueOnError</label><select data-step-opt-bool="' + phase + ':' + idx + ':continueOnError"><option value=""' + (!step.continueOnError ? ' selected' : '') + '>false</option><option value="true"' + (step.continueOnError ? ' selected' : '') + '>true</option></select></div>' +
+          '</div></details>';
+
+        // Live API Response box if user clicked Send ▶
+        const apiResp = state.apiResponses[phase + ':' + idx];
+        if (apiResp) {
+          const stClass = apiResp.error || (apiResp.status >= 400) ? 'fail' : 'pass';
+          const bodyPreview = typeof apiResp.body === 'object' && apiResp.body !== null ? JSON.stringify(apiResp.body, null, 2) : String(apiResp.body ?? '');
+          html += '<div class="api-resp-box">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">' +
+              '<div style="display:flex;gap:6px;align-items:center">' +
+                '<span class="chip ' + stClass + '">' + escapeHtml(apiResp.error ? 'ERROR' : (apiResp.status + ' ' + (apiResp.statusText || ''))) + '</span>' +
+                '<span class="chip">' + escapeHtml(apiResp.durationMs || 0) + 'ms</span>' +
+              '</div>' +
+              (!apiResp.error
+                ? '<div style="display:flex;gap:6px"><button type="button" class="icon-btn" data-add-api-assert="' + phase + ':' + idx + ':status">+ Assert Status ' + escapeHtml(apiResp.status) + '</button>' +
+                  (typeof apiResp.body === 'object' && apiResp.body !== null ? '<button type="button" class="icon-btn" data-add-api-assert="' + phase + ':' + idx + ':json">+ Assert JSONPath</button>' : '') +
+                  '</div>'
+                : '') +
+            '</div>' +
+            (apiResp.error
+              ? '<div style="color:var(--fail);font-size:12px">' + escapeHtml(apiResp.error) + '</div>'
+              : '<details><summary style="font-size:11px;color:var(--muted);cursor:pointer">Response Headers (' + Object.keys(apiResp.headers || {}).length + ')</summary><pre class="evidence-pre">' + escapeHtml(JSON.stringify(apiResp.headers || {}, null, 2)) + '</pre></details>' +
+                '<pre class="evidence-pre" style="margin-top:6px">' + escapeHtml(bodyPreview.slice(0, 6000)) + '</pre>') +
+          '</div>';
+        }
+
+        html += '</div>';
         return html;
       }).join('');
     }
@@ -638,9 +1012,12 @@ export function renderStudioClientScript(): string {
         return '<div style="font-size:12px;color:var(--muted)">No files or folders yet.</div>';
       }
       const statuses = state.files.statuses || {};
+      const fq = (opts.filter || '').trim().toLowerCase();
       return nodes.map(node => {
         if (node.kind === 'folder') {
-          const collapsed = Boolean(state.collapsedFolders[node.path]);
+          const childrenHtml = renderFolderTree(node.children || [], opts);
+          if (fq && !childrenHtml) return '';
+          const collapsed = fq ? false : Boolean(state.collapsedFolders[node.path]);
           const folderActions =
             (opts.kind === 'test'
               ? '<button class="tree-act" title="Run all tests in folder" data-tree-run-folder="' + escapeHtml(node.path) + '">▶</button>' +
@@ -654,15 +1031,23 @@ export function renderStudioClientScript(): string {
               '<span style="display:inline-flex;align-items:center;gap:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + (collapsed ? '▸' : '▾') + ' <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0;color:var(--accent)"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg> ' + escapeHtml(node.name) + '</span>' +
               '<span class="tree-actions">' + folderActions + '</span>' +
             '</div>' +
-            (collapsed ? '' : '<div class="tree-children">' + renderFolderTree(node.children || [], opts) + '</div>') +
+            (collapsed ? '' : '<div class="tree-children">' + childrenHtml + '</div>') +
           '</div>';
+        }
+        if (fq && !node.name.toLowerCase().includes(fq) && !node.path.toLowerCase().includes(fq)) {
+          return '';
         }
         const isActive = node.path === opts.activePath;
         const st = opts.kind === 'test' ? statuses[node.path] : undefined;
         const dot = st ? '<span class="status-dot ' + (st === 'passed' ? 'pass' : 'fail') + '" title="Last run: ' + escapeHtml(st) + '"></span>' : '';
+        const runFileBtn = (opts.kind === 'test' || opts.kind === 'suite')
+          ? '<button class="tree-act" title="Run ' + escapeHtml(node.name) + '" data-tree-run-file="' + escapeHtml(node.path) + '">▶</button>'
+          : '';
         return '<div class="list-item ' + (isActive ? 'active' : '') + '" data-tree-open="' + escapeHtml(node.path) + '">' +
           '<span style="display:flex;align-items:center;gap:6px;overflow:hidden"><span style="overflow:hidden;text-overflow:ellipsis">' + dot + ' ' + escapeHtml(node.name) + '</span></span>' +
           '<span class="tree-actions">' +
+            runFileBtn +
+            (opts.kind === 'test' || opts.kind === 'suite' ? '<button class="tree-act" title="Duplicate file" data-tree-dup="' + escapeHtml(node.path) + '">⧉</button>' : '') +
             '<button class="tree-act" title="Rename / Move file" data-tree-move="' + escapeHtml(node.path) + '">✎</button>' +
             '<button class="tree-act danger" title="Delete file" data-tree-del="' + escapeHtml(node.path) + '">×</button>' +
           '</span>' +
@@ -694,7 +1079,13 @@ export function renderStudioClientScript(): string {
       root.querySelectorAll('[data-tree-run-folder]').forEach(btn => {
         btn.onclick = (e) => {
           e.stopPropagation();
-          runTarget(btn.getAttribute('data-tree-run-folder')).catch(err => showError(err.message));
+          runTarget(btn.getAttribute('data-tree-run-folder'), undefined, { stayInTab: false }).catch(err => showError(err.message));
+        };
+      });
+      root.querySelectorAll('[data-tree-run-file]').forEach(btn => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          runTarget(btn.getAttribute('data-tree-run-file'), undefined, { stayInTab: false }).catch(err => showError(err.message));
         };
       });
       root.querySelectorAll('[data-tree-add-suite]').forEach(btn => {
@@ -712,6 +1103,22 @@ export function renderStudioClientScript(): string {
             });
             await refreshFiles();
             showToast('Added ' + res.addedCount + ' test(s) to ' + res.suitePath + ' (total ' + res.totalTests + ')');
+            render();
+          } catch (err) { showError(err.message); }
+        };
+      });
+      root.querySelectorAll('[data-tree-dup]').forEach(btn => {
+        btn.onclick = async (e) => {
+          e.stopPropagation();
+          const from = btn.getAttribute('data-tree-dup');
+          const ext = from.endsWith('.suite.json') ? '.suite.json' : (from.endsWith('.yaml') ? '.yaml' : '.yml');
+          const defTo = from.slice(0, -ext.length) + '.copy' + ext;
+          const to = await openPromptDialog('Duplicate File', 'Enter destination path:', defTo, defTo);
+          if (!to || !to.trim()) return;
+          try {
+            await api('/api/assets/duplicate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ from, to: to.trim() }) });
+            await refreshFiles();
+            showToast('Duplicated to ' + to.trim());
             render();
           } catch (err) { showError(err.message); }
         };
@@ -770,16 +1177,22 @@ export function renderStudioClientScript(): string {
     }
 
     function renderTestCaseTab(root) {
-      const listHtml = renderFolderTree(state.files.tree?.tests || [], { kind: 'test', activePath: state.tcPath });
+      const listHtml = renderFolderTree(state.files.tree?.tests || [], { kind: 'test', activePath: state.tcPath, filter: state.treeFilter });
 
       let editorHtml = '<div class="empty-state"><h3>No Test Asset Selected</h3><p>Select a YAML file from the folder tree or create a new test asset to start authoring.</p><button id="btn-empty-new-tc" type="button" class="primary">+ Create YAML Test</button></div>';
       if (state.tcAsset) {
         const isMulti = Array.isArray(state.tcAsset.cases);
         const activeCase = getActiveCase();
         const allCaseSteps = [...(activeCase?.beforeSteps || []), ...(activeCase?.steps || []), ...(activeCase?.afterSteps || [])];
-        const missingCount = allCaseSteps.reduce((acc, s) => acc + getMissingRequiredFields(s).length, 0);
+        const missingCount = allCaseSteps.reduce((acc, s, i) => {
+          const ph = i < (activeCase?.beforeSteps?.length || 0)
+            ? 'beforeSteps'
+            : (i < (activeCase?.beforeSteps?.length || 0) + (activeCase?.steps?.length || 0) ? 'steps' : 'afterSteps');
+          const localIdx = ph === 'beforeSteps' ? i : (ph === 'steps' ? i - (activeCase?.beforeSteps?.length || 0) : i - (activeCase?.beforeSteps?.length || 0) - (activeCase?.steps?.length || 0));
+          return acc + getMissingRequiredFields(s, ph, localIdx).length;
+        }, 0);
         const validBadge = '<span id="tc-valid-badge" class="chip ' + (missingCount === 0 ? 'pass' : 'warn') + '">' +
-          (missingCount === 0 ? ('Valid · ' + allCaseSteps.length + ' step(s)') : (missingCount + ' missing required')) +
+          (missingCount === 0 ? ('Valid · ' + allCaseSteps.length + ' step(s)') : (missingCount + ' missing/invalid')) +
         '</span>';
 
         const headerBar = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap">' +
@@ -789,21 +1202,37 @@ export function renderStudioClientScript(): string {
             validBadge +
             '<span style="font-size:12px;color:var(--muted);font-family:var(--mono)">' + escapeHtml(state.tcPath) + (state.tcDirty ? ' *' : '') + '</span>' +
           '</div>' +
-          '<div style="display:flex;gap:6px">' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+            '<button id="btn-import-curl" type="button" title="Paste cURL as api.request">Import cURL</button>' +
             '<button id="btn-tc-save">Save YAML</button>' +
             '<button id="btn-tc-del" class="danger">Delete</button>' +
-            (isMulti ? '<button id="btn-tc-run-case">Run This Case</button>' : '') +
-            '<button id="btn-tc-run-all" class="primary">' + (isMulti ? 'Run All Cases' : 'Run Test') + '</button>' +
+            (state.liveRunning
+              ? '<button id="btn-tc-cancel" type="button" class="danger">Cancel Run</button>'
+              : ((isMulti ? '<button id="btn-tc-run-case">Run This Case</button>' : '') +
+                 '<button id="btn-tc-run-all" class="primary">' + (isMulti ? 'Run All Cases' : 'Run Test') + '</button>')) +
           '</div>' +
         '</div>';
 
+        const liveDrawerHtml = (state.liveRunning || state.liveLogs.length > 0)
+          ? '<div class="live-drawer"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><strong style="font-size:12px">' + (state.liveRunning ? 'Live Execution...' : 'Last Run Output') + '</strong><div style="display:flex;gap:6px"><button id="btn-tc-open-rep" type="button" class="icon-btn">Open Full Report →</button><button id="btn-tc-clear-live" type="button" class="icon-btn">Clear</button></div></div>' +
+            state.liveLogs.slice(-16).map(l => '<div class="log-entry ' + escapeHtml(l.status) + '" style="margin-bottom:4px;padding:6px 8px">' + escapeHtml(l.text) + '</div>').join('') +
+            '</div>'
+          : '';
+
         if (state.tcMode === 'yaml') {
-          editorHtml = headerBar + '<textarea id="tc-raw-ta" class="code-area"></textarea>';
+          const lineCount = (state.tcRaw || '').split('\\n').length;
+          const gutterNums = Array.from({ length: Math.max(1, lineCount) }, (_, i) => i + 1).join('\\n');
+          editorHtml = headerBar + liveDrawerHtml +
+            '<div style="display:flex;justify-content:flex-end;margin-bottom:6px"><button id="btn-raw-tok" type="button" class="icon-btn">{$} Insert Variable</button></div>' +
+            '<div class="code-wrap"><pre id="tc-raw-gutter" class="code-gutter">' + gutterNums + '</pre><textarea id="tc-raw-ta" class="code-area"></textarea></div>';
         } else {
           const dataList = '<datalist id="tc-data-list">' + state.files.dataFiles.map(d => '<option value="' + escapeHtml(d) + '"></option>').join('') + '</datalist>';
           const chips = state.tcDataKeys.length
-            ? '<div class="data-chips">' + state.tcDataKeys.slice(0, 14).map(k => '<span class="data-chip" data-copy="' + escapeHtml(k) + '">' + escapeHtml(k) + '</span>').join('') + '</div>'
+            ? '<div class="data-chips">' + state.tcDataKeys.map(k => '<span class="data-chip" data-copy="' + escapeHtml(k) + '" title="Click to copy">' + escapeHtml(k) + '</span>').join('') + '</div>'
             : '';
+          const appOptions = (state.meta?.apps || []).map(a =>
+            '<option value="' + escapeHtml(a.id) + '"' + ((state.tcAsset.app || state.selectedApp) === a.id ? ' selected' : '') + '>' + escapeHtml(a.id) + '</option>'
+          ).join('');
 
           // Multi-Case bar inside YAML asset
           const casePills = isMulti
@@ -820,25 +1249,34 @@ export function renderStudioClientScript(): string {
             (isMulti && state.tcAsset.cases.length > 1 ? '<button id="btn-del-case" class="danger icon-btn">Remove Case</button>' : '') +
           '</div>';
 
-          editorHtml = headerBar + dataList +
+          const insertBanner = state.insertAt
+            ? '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;margin-bottom:6px;background:var(--surface-2);border:1px solid var(--accent);border-radius:var(--radius-sm);font-size:12px">' +
+                '<span>Inserting below <strong>' + escapeHtml(state.insertAt.phase) + ' #' + (state.insertAt.idx + 1) + '</strong></span>' +
+                '<button id="btn-cancel-insert" type="button" class="icon-btn">Cancel (append to end)</button>' +
+              '</div>'
+            : '';
+
+          editorHtml = headerBar + liveDrawerHtml + dataList +
             '<div class="card"><div class="field-grid">' +
               '<div class="field"><label>asset name</label><input id="tc-name" value="' + escapeHtml(state.tcAsset.name || '') + '" /></div>' +
+              '<div class="field"><label>target app</label><select id="tc-app-select">' + appOptions + '</select></div>' +
               '<div class="field"><label>tags (comma-separated)</label><input id="tc-tags" value="' + escapeHtml((state.tcAsset.tags || []).join(', ')) + '" /></div>' +
-              '<div class="field" style="grid-column:span 2"><label>shared data (.data.ts / .data.js)</label><input id="tc-data" list="tc-data-list" value="' + escapeHtml(state.tcAsset.data || '') + '" placeholder="../data/checkout.data.ts" /></div>' +
+              '<div class="field"><label>shared data (.data.ts / .data.js)</label><input id="tc-data" list="tc-data-list" value="' + escapeHtml(state.tcAsset.data || '') + '" placeholder="../data/checkout.data.ts" /></div>' +
             '</div>' + chips + '</div>' +
             caseBarHtml +
             '<div class="card" style="padding:10px 12px"><div class="field-grid">' +
               (isMulti ? '<div class="field"><label>active case name</label><input id="case-name-input" value="' + escapeHtml(activeCase.name || '') + '" /></div>' : '') +
-              '<div class="field"><label>data-driven forEach (optional, e.g. $data.users → $row.*)</label><input id="case-foreach-input" value="' + escapeHtml(activeCase.forEach || '') + '" placeholder="$data.users" /></div>' +
+              '<div class="field"><label>data-driven forEach (optional, e.g. $data.users → $row.*)</label><div class="input-row"><input id="case-foreach-input" value="' + escapeHtml(activeCase.forEach || '') + '" placeholder="$data.users" /><button id="btn-foreach-tok" type="button" class="icon-btn">{$}</button></div></div>' +
             '</div></div>' +
             '<div id="tc-cap-pills" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">' +
               ['all', ...Array.from(new Set(state.actions.map(a => a.capability || 'utility')))].map(cap =>
                 '<button type="button" class="chip chip-btn ' + (state.tcCapFilter === cap ? 'app' : '') + '" aria-pressed="' + (state.tcCapFilter === cap ? 'true' : 'false') + '" data-cap-filter="' + escapeHtml(cap) + '">' + escapeHtml(cap === 'all' ? 'All capabilities' : cap) + '</button>'
               ).join('') +
             '</div>' +
+            insertBanner +
             '<div class="suggest-box">' +
               '<div style="display:flex;gap:8px">' +
-                '<input id="action-suggest-input" style="flex:1" placeholder="Type to search & insert scoped action for ' + escapeHtml(state.selectedApp) + ' (App + Global)..." autocomplete="off" />' +
+                '<input id="action-suggest-input" style="flex:1" placeholder="Type to search & insert scoped action for ' + escapeHtml(state.tcAsset.app || state.selectedApp) + ' (↑/↓/Enter)..." autocomplete="off" />' +
                 '<select id="tc-add-phase">' +
                   '<option value="beforeSteps"' + (state.tcAddPhase === 'beforeSteps' ? ' selected' : '') + '>Add to beforeSteps</option>' +
                   '<option value="steps"' + (state.tcAddPhase === 'steps' ? ' selected' : '') + '>Add to steps</option>' +
@@ -858,13 +1296,28 @@ export function renderStudioClientScript(): string {
         }
       }
 
+      const prevEdScroll = root.querySelector('.split > .scroll')?.scrollTop || 0;
       root.innerHTML = '<div class="split">' +
         '<div class="list-pane">' +
           '<div class="pane-head"><span>Test Assets</span><div style="display:flex;gap:4px"><button id="btn-tc-folder" style="padding:3px 6px;font-size:11px">+ Folder</button><button id="btn-tc-new" style="padding:3px 8px;font-size:11px">+ YAML</button></div></div>' +
+          '<div style="padding:8px 10px 0"><input id="tc-tree-filter" style="width:100%;padding:5px 8px;font-size:12px" placeholder="Filter tests..." value="' + escapeHtml(state.treeFilter) + '" /></div>' +
           '<div class="scroll" style="padding:10px">' + listHtml + '</div>' +
         '</div>' +
-        '<div class="scroll">' + editorHtml + '</div>' +
+        '<div class="scroll" id="tc-editor-scroll">' + editorHtml + '</div>' +
       '</div>';
+      const edScrollEl = document.getElementById('tc-editor-scroll');
+      if (edScrollEl && prevEdScroll > 0) edScrollEl.scrollTop = prevEdScroll;
+
+      const treeFilterEl = document.getElementById('tc-tree-filter');
+      if (treeFilterEl) {
+        treeFilterEl.oninput = (e) => {
+          state.treeFilter = e.target.value;
+          const pos = e.target.selectionStart;
+          render();
+          const nf = document.getElementById('tc-tree-filter');
+          if (nf) { nf.focus(); nf.setSelectionRange(pos, pos); }
+        };
+      }
 
       const createNewTc = async (dirPrefix) => {
         const defaultPath = (dirPrefix || 'tests') + '/feature.yaml';
@@ -907,10 +1360,28 @@ export function renderStudioClientScript(): string {
           try { await saveTestCase(); await runTarget(state.tcPath, state.tcActiveCaseIdx); } catch (e) { showError(e.message); }
         };
       }
+      const cancelRunBtn = document.getElementById('btn-tc-cancel');
+      if (cancelRunBtn) cancelRunBtn.onclick = () => cancelActiveRun();
+      const openRepBtn = document.getElementById('btn-tc-open-rep');
+      if (openRepBtn) openRepBtn.onclick = () => switchTab('report');
+      const clearLiveBtn = document.getElementById('btn-tc-clear-live');
+      if (clearLiveBtn) clearLiveBtn.onclick = () => { state.liveLogs = []; state.liveStepStates = {}; render(); };
+      const importCurlBtn = document.getElementById('btn-import-curl');
+      if (importCurlBtn) {
+        importCurlBtn.onclick = () => {
+          const cb = document.getElementById('curl-backdrop');
+          const ci = document.getElementById('curl-input');
+          const ce = document.getElementById('curl-error');
+          if (ce) { ce.style.display = 'none'; ce.textContent = ''; }
+          if (ci) ci.value = '';
+          cb.style.display = 'flex';
+          ci?.focus();
+        };
+      }
       document.getElementById('btn-tc-del').onclick = async () => {
         if (!(await openConfirmDialog('Delete YAML Asset', 'Permanently delete "' + state.tcPath + '"?', 'Delete', true))) return;
         await api('/api/test?path=' + encodeURIComponent(state.tcPath), { method: 'DELETE' });
-        state.tcPath = ''; state.tcAsset = null;
+        state.tcPath = ''; state.tcAsset = null; state.tcDirty = false;
         await refreshFiles();
         showToast('Deleted YAML asset');
         render();
@@ -918,8 +1389,31 @@ export function renderStudioClientScript(): string {
 
       if (state.tcMode === 'yaml') {
         const ta = document.getElementById('tc-raw-ta');
+        const gutter = document.getElementById('tc-raw-gutter');
         ta.value = state.tcRaw;
-        ta.oninput = () => { state.tcRaw = ta.value; state.tcDirty = true; };
+        const syncGutter = () => {
+          if (gutter) {
+            const cnt = (ta.value || '').split('\\n').length;
+            gutter.textContent = Array.from({ length: Math.max(1, cnt) }, (_, i) => i + 1).join('\\n');
+            gutter.scrollTop = ta.scrollTop;
+          }
+        };
+        ta.oninput = () => { state.tcRaw = ta.value; state.tcDirty = true; syncGutter(); };
+        ta.onscroll = () => { if (gutter) gutter.scrollTop = ta.scrollTop; };
+        ta.onkeydown = (e) => {
+          if (e.key === 'Tab') {
+            e.preventDefault();
+            const s = ta.selectionStart;
+            const end = ta.selectionEnd;
+            ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(end);
+            ta.selectionStart = ta.selectionEnd = s + 2;
+            state.tcRaw = ta.value;
+            state.tcDirty = true;
+            syncGutter();
+          }
+        };
+        const rawTokBtn = document.getElementById('btn-raw-tok');
+        if (rawTokBtn) rawTokBtn.onclick = () => openTokenModal('raw', 0, 'tc-raw-ta');
         return;
       }
 
@@ -988,8 +1482,14 @@ export function renderStudioClientScript(): string {
       if (forEachInput) {
         forEachInput.oninput = (e) => { activeCase.forEach = e.target.value.trim() || undefined; state.tcDirty = true; };
       }
+      const forEachTokBtn = document.getElementById('btn-foreach-tok');
+      if (forEachTokBtn) {
+        forEachTokBtn.onclick = () => openTokenModal('input', 0, 'case-foreach-input');
+      }
+      const cancelInsertBtn = document.getElementById('btn-cancel-insert');
+      if (cancelInsertBtn) cancelInsertBtn.onclick = () => { state.insertAt = null; render(); };
 
-      // Inline Scoped Action Suggestions & Capability Filter
+      // Inline Scoped Action Suggestions & Capability Filter + Arrow-key navigation
       root.querySelectorAll('[data-cap-filter]').forEach(btn => {
         btn.onclick = () => {
           state.tcCapFilter = btn.getAttribute('data-cap-filter') || 'all';
@@ -998,6 +1498,23 @@ export function renderStudioClientScript(): string {
       });
       const sInput = document.getElementById('action-suggest-input');
       const sList = document.getElementById('action-suggest-list');
+      let currentSuggestIds = [];
+      const insertActionById = (aid) => {
+        const meta = getActionMeta(aid);
+        const initialWith = meta?.defaultWith ? JSON.parse(JSON.stringify(meta.defaultWith)) : {};
+        const usePhase = state.insertAt ? state.insertAt.phase : state.tcAddPhase;
+        const target = getCasePhaseList(activeCase, usePhase);
+        if (state.insertAt && state.insertAt.phase === usePhase) {
+          target.splice(state.insertAt.idx + 1, 0, { action: aid, with: initialWith });
+          state.insertAt = null;
+        } else {
+          target.push({ action: aid, with: initialWith });
+        }
+        state.tcDirty = true;
+        sList.style.display = 'none';
+        render();
+        showToast('Inserted ' + aid);
+      };
       const renderSuggestions = (query) => {
         const q = (query || '').toLowerCase();
         const matches = state.actions.filter(a => {
@@ -1008,12 +1525,14 @@ export function renderStudioClientScript(): string {
             (a.label || '').toLowerCase().includes(q) ||
             a.description.toLowerCase().includes(q) ||
             (a.capability || '').toLowerCase().includes(q);
-        });
-        sList.innerHTML = matches.slice(0, 25).map(a => {
+        }).slice(0, 25);
+        currentSuggestIds = matches.map(m => m.id);
+        if (state.suggestIdx >= currentSuggestIds.length) state.suggestIdx = 0;
+        sList.innerHTML = matches.map((a, idx) => {
           const cap = a.capability || 'utility';
           const riskTag = (a.riskLevel && a.riskLevel !== 'safe') ? '<span class="chip warn">' + escapeHtml(a.riskLevel) + '</span>' : '';
           const title = a.label && a.label !== a.id ? (escapeHtml(a.label) + ' <span style="color:var(--muted);font-weight:400">(' + escapeHtml(a.id) + ')</span>') : escapeHtml(a.id);
-          return '<div class="suggest-item" data-pick-action="' + escapeHtml(a.id) + '">' +
+          return '<div class="suggest-item ' + (idx === state.suggestIdx ? 'active' : '') + '" data-pick-action="' + escapeHtml(a.id) + '">' +
             '<div><div style="font-family:var(--mono);font-size:12px;font-weight:600">' + title + '</div><div style="font-size:11px;color:var(--muted)">' + escapeHtml(a.description) + '</div></div>' +
             '<div style="display:flex;gap:4px;align-items:center">' + riskTag + '<span class="chip">' + escapeHtml(cap) + '</span><span class="chip ' + (a.scope !== 'global' ? 'app' : '') + '">' + escapeHtml(a.scope) + '</span></div>' +
           '</div>';
@@ -1022,24 +1541,46 @@ export function renderStudioClientScript(): string {
         sList.querySelectorAll('[data-pick-action]').forEach(item => {
           item.onmousedown = (e) => {
             e.preventDefault();
-            const aid = item.getAttribute('data-pick-action');
-            const meta = getActionMeta(aid);
-            const initialWith = meta?.defaultWith ? JSON.parse(JSON.stringify(meta.defaultWith)) : {};
-            const target = getCasePhaseList(activeCase, state.tcAddPhase);
-            target.push({ action: aid, with: initialWith });
-            state.tcDirty = true;
-            sList.style.display = 'none';
-            render();
-            showToast('Inserted ' + aid);
+            insertActionById(item.getAttribute('data-pick-action'));
           };
         });
       };
-      sInput.onfocus = () => renderSuggestions(sInput.value);
-      sInput.oninput = () => renderSuggestions(sInput.value);
+      sInput.onfocus = () => { state.suggestIdx = 0; renderSuggestions(sInput.value); };
+      sInput.oninput = () => { state.suggestIdx = 0; renderSuggestions(sInput.value); };
+      sInput.onkeydown = (e) => {
+        if (sList.style.display !== 'block' || currentSuggestIds.length === 0) return;
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          state.suggestIdx = (state.suggestIdx + 1) % currentSuggestIds.length;
+          renderSuggestions(sInput.value);
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          state.suggestIdx = (state.suggestIdx - 1 + currentSuggestIds.length) % currentSuggestIds.length;
+          renderSuggestions(sInput.value);
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          const chosen = currentSuggestIds[state.suggestIdx] || currentSuggestIds[0];
+          if (chosen) insertActionById(chosen);
+        } else if (e.key === 'Escape') {
+          sList.style.display = 'none';
+        }
+      };
       sInput.onblur = () => setTimeout(() => { sList.style.display = 'none'; }, 150);
       document.getElementById('tc-add-phase').onchange = (e) => { state.tcAddPhase = e.target.value; render(); };
 
       document.getElementById('tc-name').oninput = (e) => { state.tcAsset.name = e.target.value; state.tcDirty = true; };
+      const tcAppSel = document.getElementById('tc-app-select');
+      if (tcAppSel) {
+        tcAppSel.onchange = async (e) => {
+          state.tcAsset.app = e.target.value;
+          state.tcDirty = true;
+          state.selectedApp = e.target.value;
+          document.getElementById('global-app').value = state.selectedApp;
+          updateEnvBasePill();
+          await loadActions(state.selectedApp);
+          render();
+        };
+      }
       document.getElementById('tc-tags').oninput = (e) => { state.tcAsset.tags = e.target.value.split(',').map(s => s.trim()).filter(Boolean); state.tcDirty = true; };
       document.getElementById('tc-data').onchange = async (e) => {
         state.tcAsset.data = e.target.value.trim() || undefined;
@@ -1049,8 +1590,10 @@ export function renderStudioClientScript(): string {
             const r = await api('/api/data-keys?path=' + encodeURIComponent(state.tcAsset.data) + '&relativeTo=' + encodeURIComponent(state.tcPath));
             state.tcDataKeys = r.keys || [];
           } catch { state.tcDataKeys = []; }
-          render();
+        } else {
+          state.tcDataKeys = [];
         }
+        render();
       };
       root.querySelectorAll('[data-copy]').forEach(el => {
         el.onclick = () => { navigator.clipboard?.writeText(el.getAttribute('data-copy')); showToast('Copied ' + el.getAttribute('data-copy')); };
@@ -1061,25 +1604,322 @@ export function renderStudioClientScript(): string {
         const badge = document.getElementById('tc-valid-badge');
         if (!badge || !activeCase) return;
         const allS = [...(activeCase.beforeSteps || []), ...(activeCase.steps || []), ...(activeCase.afterSteps || [])];
-        const miss = allS.reduce((acc, s) => acc + getMissingRequiredFields(s).length, 0);
+        let miss = 0;
+        for (const [ph, arr] of [['beforeSteps', activeCase.beforeSteps || []], ['steps', activeCase.steps || []], ['afterSteps', activeCase.afterSteps || []]]) {
+          arr.forEach((s, i) => { miss += getMissingRequiredFields(s, ph, i).length; });
+        }
         badge.className = 'chip ' + (miss === 0 ? 'pass' : 'warn');
-        badge.textContent = miss === 0 ? ('Valid · ' + allS.length + ' step(s)') : (miss + ' missing required');
+        badge.textContent = miss === 0 ? ('Valid · ' + allS.length + ' step(s)') : (miss + ' missing/invalid');
       };
-      root.querySelectorAll('[data-param]').forEach(el => {
+
+      // Schema-aware parameter bindings (no string coercion corruption!)
+      root.querySelectorAll('[data-param-str]').forEach(el => {
         el.oninput = (e) => {
           const list = getList(el.getAttribute('data-phase'));
           const idx = Number(el.getAttribute('data-step'));
-          const key = el.getAttribute('data-param');
+          const key = el.getAttribute('data-param-str');
           const raw = e.target.value;
           list[idx].with = list[idx].with || {};
-          if (raw === '') { delete list[idx].with[key]; }
-          else {
-            try {
-              list[idx].with[key] = (raw.startsWith('{') || raw.startsWith('[') || raw === 'true' || raw === 'false' || /^-?\\d+(\\.\\d+)?$/.test(raw)) ? JSON.parse(raw) : raw;
-            } catch { list[idx].with[key] = raw; }
+          if (raw === '') delete list[idx].with[key];
+          else list[idx].with[key] = raw;
+          state.tcDirty = true;
+          refreshValidationPill();
+        };
+      });
+      root.querySelectorAll('[data-param-enum]').forEach(el => {
+        el.onchange = (e) => {
+          const list = getList(el.getAttribute('data-phase'));
+          const idx = Number(el.getAttribute('data-step'));
+          const key = el.getAttribute('data-param-enum');
+          list[idx].with = list[idx].with || {};
+          if (e.target.value === '') delete list[idx].with[key];
+          else list[idx].with[key] = e.target.value;
+          state.tcDirty = true;
+          refreshValidationPill();
+        };
+      });
+      root.querySelectorAll('[data-param-bool]').forEach(el => {
+        el.onchange = (e) => {
+          const list = getList(el.getAttribute('data-phase'));
+          const idx = Number(el.getAttribute('data-step'));
+          const key = el.getAttribute('data-param-bool');
+          list[idx].with = list[idx].with || {};
+          if (e.target.value === '') delete list[idx].with[key];
+          else list[idx].with[key] = e.target.value === 'true';
+          state.tcDirty = true;
+          refreshValidationPill();
+        };
+      });
+      root.querySelectorAll('[data-param-num]').forEach(el => {
+        el.oninput = (e) => {
+          const phase = el.getAttribute('data-phase');
+          const idx = Number(el.getAttribute('data-step'));
+          const key = el.getAttribute('data-param-num');
+          const list = getList(phase);
+          const raw = e.target.value.trim();
+          const ek = getStepErrKey(phase, idx, key);
+          list[idx].with = list[idx].with || {};
+          if (raw === '') {
+            delete list[idx].with[key];
+            delete state.stepErrors[ek];
+          } else if (/^\\$(?:data|vars|env|row)/.test(raw)) {
+            list[idx].with[key] = raw;
+            delete state.stepErrors[ek];
+          } else if (/^-?\\d+(\\.\\d+)?$/.test(raw)) {
+            list[idx].with[key] = Number(raw);
+            delete state.stepErrors[ek];
+          } else {
+            list[idx].with[key] = raw;
+            state.stepErrors[ek] = 'Expected a number or $token';
           }
           state.tcDirty = true;
           refreshValidationPill();
+        };
+      });
+      root.querySelectorAll('[data-param-json]').forEach(el => {
+        el.oninput = (e) => {
+          const phase = el.getAttribute('data-phase');
+          const idx = Number(el.getAttribute('data-step'));
+          const key = el.getAttribute('data-param-json');
+          const list = getList(phase);
+          const raw = e.target.value;
+          const ek = getStepErrKey(phase, idx, key);
+          list[idx].with = list[idx].with || {};
+          if (raw.trim() === '') {
+            delete list[idx].with[key];
+            delete state.stepErrors[ek];
+          } else if (/^\\s*\\$(?:data|vars|env|row)/.test(raw)) {
+            list[idx].with[key] = raw.trim();
+            delete state.stepErrors[ek];
+          } else if (raw.trim().startsWith('{') || raw.trim().startsWith('[')) {
+            try {
+              list[idx].with[key] = JSON.parse(raw);
+              delete state.stepErrors[ek];
+            } catch (err) {
+              list[idx].with[key] = raw;
+              state.stepErrors[ek] = 'Invalid JSON: ' + (err.message || 'syntax error');
+            }
+          } else {
+            list[idx].with[key] = raw;
+            delete state.stepErrors[ek];
+          }
+          state.tcDirty = true;
+          refreshValidationPill();
+        };
+      });
+      root.querySelectorAll('[data-json-fmt]').forEach(btn => {
+        btn.onclick = () => {
+          const [phase, idxStr, key] = btn.getAttribute('data-json-fmt').split(':');
+          const idx = Number(idxStr);
+          const step = getList(phase)[idx];
+          const cur = step?.with?.[key];
+          try {
+            const parsed = typeof cur === 'string' ? JSON.parse(cur) : cur;
+            if (parsed !== undefined) {
+              step.with[key] = parsed;
+              delete state.stepErrors[getStepErrKey(phase, idx, key)];
+              state.tcDirty = true;
+              render();
+            }
+          } catch (err) { showError('Cannot format JSON: ' + err.message); }
+        };
+      });
+
+      // Key-Value Table handlers (headers, params, pathParams, form, multipart)
+      const rebuildKvObj = (phase, idx, key, rows) => {
+        const step = getList(phase)[idx];
+        step.with = step.with || {};
+        const next = {};
+        for (const [rk, rv] of rows) {
+          if (rk !== '') next[rk] = rv;
+        }
+        if (Object.keys(next).length === 0) delete step.with[key];
+        else step.with[key] = next;
+        state.tcDirty = true;
+        refreshValidationPill();
+      };
+      root.querySelectorAll('[data-kv-add]').forEach(btn => {
+        btn.onclick = () => {
+          const [phase, idxStr, key] = btn.getAttribute('data-kv-add').split(':');
+          const step = getList(phase)[Number(idxStr)];
+          step.with = step.with || {};
+          const obj = (step.with[key] && typeof step.with[key] === 'object') ? { ...step.with[key] } : {};
+          let n = 1;
+          while (Object.hasOwn(obj, 'key' + n)) n++;
+          obj['key' + n] = '';
+          step.with[key] = obj;
+          state.tcDirty = true;
+          render();
+        };
+      });
+      root.querySelectorAll('[data-kv-del]').forEach(btn => {
+        btn.onclick = () => {
+          const [phase, idxStr, key, rIdxStr] = btn.getAttribute('data-kv-del').split(':');
+          const step = getList(phase)[Number(idxStr)];
+          const entries = Object.entries(step.with?.[key] || {});
+          entries.splice(Number(rIdxStr), 1);
+          rebuildKvObj(phase, Number(idxStr), key, entries);
+          render();
+        };
+      });
+      root.querySelectorAll('[data-kv-key]').forEach(el => {
+        el.onchange = (e) => {
+          const [phase, idxStr, key, rIdxStr] = el.getAttribute('data-kv-key').split(':');
+          const step = getList(phase)[Number(idxStr)];
+          const entries = Object.entries(step.with?.[key] || {});
+          const rIdx = Number(rIdxStr);
+          if (entries[rIdx]) entries[rIdx][0] = e.target.value.trim();
+          rebuildKvObj(phase, Number(idxStr), key, entries);
+        };
+      });
+      root.querySelectorAll('[data-kv-val]').forEach(el => {
+        el.oninput = (e) => {
+          const [phase, idxStr, key, rIdxStr] = el.getAttribute('data-kv-val').split(':');
+          const step = getList(phase)[Number(idxStr)];
+          const entries = Object.entries(step.with?.[key] || {});
+          const rIdx = Number(rIdxStr);
+          if (entries[rIdx]) entries[rIdx][1] = e.target.value;
+          rebuildKvObj(phase, Number(idxStr), key, entries);
+        };
+      });
+      root.querySelectorAll('[data-tok-kv]').forEach(btn => {
+        btn.onclick = () => {
+          const [phase, idxStr, key, mapKey] = btn.getAttribute('data-tok-kv').split(':');
+          openTokenModal(phase, Number(idxStr), key + '.' + mapKey);
+        };
+      });
+      root.querySelectorAll('[data-sync-pathparams]').forEach(btn => {
+        btn.onclick = () => {
+          const [phase, idxStr] = btn.getAttribute('data-sync-pathparams').split(':');
+          const step = getList(phase)[Number(idxStr)];
+          const names = extractUrlPathParamNames(step?.with?.url);
+          if (names.length === 0) { showToast('No :param or {param} found in url'); return; }
+          step.with = step.with || {};
+          const cur = (step.with.pathParams && typeof step.with.pathParams === 'object') ? { ...step.with.pathParams } : {};
+          for (const nm of names) { if (!(nm in cur)) cur[nm] = ''; }
+          step.with.pathParams = cur;
+          state.tcDirty = true;
+          render();
+        };
+      });
+
+      // Auth helper & Step execution options
+      root.querySelectorAll('[data-auth-type]').forEach(el => {
+        el.onchange = (e) => {
+          const [phase, idxStr] = el.getAttribute('data-auth-type').split(':');
+          const step = getList(phase)[Number(idxStr)];
+          step.with = step.with || {};
+          if (e.target.value === 'none') delete step.with.auth;
+          else step.with.auth = { ...(step.with.auth || {}), type: e.target.value };
+          state.tcDirty = true;
+          render();
+        };
+      });
+      root.querySelectorAll('[data-auth-field]').forEach(el => {
+        el.oninput = (e) => {
+          const [phase, idxStr, field] = el.getAttribute('data-auth-field').split(':');
+          const step = getList(phase)[Number(idxStr)];
+          step.with = step.with || {};
+          step.with.auth = { ...(step.with.auth || { type: 'bearer' }), [field]: e.target.value };
+          state.tcDirty = true;
+        };
+      });
+      root.querySelectorAll('[data-step-opt]').forEach(el => {
+        el.oninput = (e) => {
+          const [phase, idxStr, opt] = el.getAttribute('data-step-opt').split(':');
+          const step = getList(phase)[Number(idxStr)];
+          const v = e.target.value.trim();
+          if (v === '') delete step[opt];
+          else step[opt] = Number(v);
+          state.tcDirty = true;
+        };
+      });
+      root.querySelectorAll('[data-step-opt-bool]').forEach(el => {
+        el.onchange = (e) => {
+          const [phase, idxStr, opt] = el.getAttribute('data-step-opt-bool').split(':');
+          const step = getList(phase)[Number(idxStr)];
+          if (e.target.value === 'true') step[opt] = true;
+          else delete step[opt];
+          state.tcDirty = true;
+        };
+      });
+
+      // Ad-hoc API Send ▶ & Assertion generator
+      root.querySelectorAll('[data-api-send]').forEach(btn => {
+        btn.onclick = async () => {
+          const [phase, idxStr] = btn.getAttribute('data-api-send').split(':');
+          const idx = Number(idxStr);
+          const step = getList(phase)[idx];
+          btn.disabled = true;
+          btn.textContent = 'Sending...';
+          try {
+            const resp = await api('/api/api-send', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                appId: state.tcAsset.app || state.selectedApp,
+                env: state.selectedEnv || undefined,
+                testPath: state.tcPath || undefined,
+                ...(step.with || {}),
+              }),
+            });
+            state.apiResponses[phase + ':' + idx] = resp;
+          } catch (err) {
+            state.apiResponses[phase + ':' + idx] = { error: err.message, durationMs: 0 };
+          }
+          render();
+        };
+      });
+      root.querySelectorAll('[data-add-api-assert]').forEach(btn => {
+        btn.onclick = () => {
+          const [phase, idxStr, kind] = btn.getAttribute('data-add-api-assert').split(':');
+          const idx = Number(idxStr);
+          const resp = state.apiResponses[phase + ':' + idx];
+          const list = getList(phase);
+          if (!resp) return;
+          if (kind === 'status') {
+            list.splice(idx + 1, 0, { name: 'Assert HTTP ' + resp.status, action: 'api.assertStatus', with: { expected: resp.status } });
+          } else {
+            const firstKey = typeof resp.body === 'object' && resp.body !== null ? Object.keys(resp.body)[0] : '';
+            list.splice(idx + 1, 0, {
+              name: 'Assert JSON response',
+              action: 'api.assertJsonPath',
+              with: { path: firstKey || 'id', ...(firstKey ? { expected: resp.body[firstKey] } : { match: 'exists' }) },
+            });
+          }
+          state.tcDirty = true;
+          render();
+        };
+      });
+      root.querySelectorAll('[data-step-disable]').forEach(btn => {
+        btn.onclick = () => {
+          const [phase, idxStr] = btn.getAttribute('data-step-disable').split(':');
+          const step = getList(phase)[Number(idxStr)];
+          if (!step) return;
+          if (step.disabled) delete step.disabled;
+          else step.disabled = true;
+          state.tcDirty = true;
+          render();
+        };
+      });
+      root.querySelectorAll('[data-run-step]').forEach(btn => {
+        btn.onclick = async () => {
+          const sIdx = Number(btn.getAttribute('data-run-step'));
+          try { await saveTestCase(); await runTarget(state.tcPath, Array.isArray(state.tcAsset.cases) ? state.tcActiveCaseIdx : undefined, { stepRange: { from: sIdx, to: sIdx } }); } catch (err) { showError(err.message); }
+        };
+      });
+      root.querySelectorAll('[data-run-to-step]').forEach(btn => {
+        btn.onclick = async () => {
+          const sIdx = Number(btn.getAttribute('data-run-to-step'));
+          try { await saveTestCase(); await runTarget(state.tcPath, Array.isArray(state.tcAsset.cases) ? state.tcActiveCaseIdx : undefined, { stepRange: { from: 0, to: sIdx } }); } catch (err) { showError(err.message); }
+        };
+      });
+      root.querySelectorAll('[data-insert-after]').forEach(btn => {
+        btn.onclick = () => {
+          const [phase, idxStr] = btn.getAttribute('data-insert-after').split(':');
+          state.insertAt = { phase, idx: Number(idxStr) };
+          render();
+          document.getElementById('action-suggest-input')?.focus();
         };
       });
       root.querySelectorAll('[data-tok-param]').forEach(btn => {
@@ -1135,7 +1975,7 @@ export function renderStudioClientScript(): string {
           e.dataTransfer.effectAllowed = 'move';
         };
         card.ondragover = (e) => {
-          if (!state.dragStep || state.dragStep.phase !== card.getAttribute('data-drag-phase')) return;
+          if (!state.dragStep) return;
           e.preventDefault();
           card.classList.add('drag-over');
         };
@@ -1145,10 +1985,11 @@ export function renderStudioClientScript(): string {
           card.classList.remove('drag-over');
           const targetPhase = card.getAttribute('data-drag-phase');
           const targetIdx = Number(card.getAttribute('data-drag-idx'));
-          if (!state.dragStep || state.dragStep.phase !== targetPhase || state.dragStep.idx === targetIdx) return;
-          const list = getList(targetPhase);
-          const [moved] = list.splice(state.dragStep.idx, 1);
-          list.splice(targetIdx, 0, moved);
+          if (!state.dragStep || (state.dragStep.phase === targetPhase && state.dragStep.idx === targetIdx)) return;
+          const srcList = getList(state.dragStep.phase);
+          const dstList = getList(targetPhase);
+          const [moved] = srcList.splice(state.dragStep.idx, 1);
+          dstList.splice(targetIdx, 0, moved);
           state.dragStep = null;
           state.tcDirty = true;
           render();
@@ -1164,7 +2005,7 @@ export function renderStudioClientScript(): string {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(nextMode === 'yaml'
-            ? { path: state.tcPath, asset: { ...state.tcAsset, app: state.selectedApp } }
+            ? { path: state.tcPath, asset: state.tcAsset }
             : { path: state.tcPath, rawYaml: state.tcRaw }),
         });
         state.tcAsset = res.asset;
@@ -1179,7 +2020,7 @@ export function renderStudioClientScript(): string {
 
     async function saveTestCase() {
       if (!state.tcPath || !state.tcAsset) return;
-      state.tcAsset.app = state.selectedApp;
+      if (!state.tcAsset.app) state.tcAsset.app = state.selectedApp;
       const saved = await api('/api/test', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
@@ -1194,48 +2035,119 @@ export function renderStudioClientScript(): string {
       showToast('Saved ' + state.tcPath);
     }
 
-    // --- Smart Token Picker ($data / $vars / $env) ---
+    // --- Smart Token Picker ($data / $vars / $env / $row) ---
     function openTokenModal(phase, stepIdx, paramKey) {
       state.activeParamTarget = { phase, stepIdx, paramKey };
       const activeCase = getActiveCase();
-      const beforeVars = (activeCase?.beforeSteps || []).map(s => s.saveAs).filter(Boolean).map(v => '$vars.' + v);
-      const stepVars = (activeCase?.steps || []).slice(0, phase === 'steps' ? stepIdx : undefined).map(s => s.saveAs).filter(Boolean).map(v => '$vars.' + v);
-      const vars = Array.from(new Set([...beforeVars, ...(phase === 'beforeSteps' ? [] : stepVars)]));
+      const beforeSaveAs = (activeCase?.beforeSteps || []).map(s => s.saveAs).filter(Boolean);
+      const stepSaveAs = (activeCase?.steps || []).slice(0, phase === 'steps' ? stepIdx : undefined).map(s => s.saveAs).filter(Boolean);
+      const saveAsNames = Array.from(new Set([...beforeSaveAs, ...(phase === 'beforeSteps' ? [] : stepSaveAs)]));
+      const vars = [];
+      for (const v of saveAsNames) {
+        vars.push('$vars.' + v, '$vars.' + v + '.body', '$vars.' + v + '.text', '$vars.' + v + '.value', '$vars.' + v + '.status');
+      }
+      const rowTokens = activeCase?.forEach
+        ? ['$row', '$rowIndex', ...state.tcDataKeys.filter(t => t.startsWith('$row.'))]
+        : [];
       const allTokens = [
-        ...state.tcDataKeys.map(t => ({ token: t, kind: '$data' })),
-        ...(activeCase?.forEach ? [{ token: '$row', kind: '$row' }, { token: '$rowIndex', kind: '$row' }] : []),
+        ...state.tcDataKeys.filter(t => !t.startsWith('$row.')).map(t => ({ token: t, kind: '$data' })),
+        ...Array.from(new Set(rowTokens)).map(t => ({ token: t, kind: '$row' })),
         ...vars.map(t => ({ token: t, kind: '$vars' })),
         ...state.envKeys.map(t => ({ token: t, kind: '$env' })),
       ];
       const backdrop = document.getElementById('tok-backdrop');
       const filterInput = document.getElementById('tok-filter');
       const listEl = document.getElementById('tok-list');
+      let curItems = [];
+      const applyToken = (tok) => {
+        if (phase === 'raw' || phase === 'input') {
+          const inp = document.getElementById(paramKey);
+          if (inp) {
+            const s = inp.selectionStart ?? inp.value.length;
+            const end = inp.selectionEnd ?? inp.value.length;
+            inp.value = inp.value.slice(0, s) + tok + inp.value.slice(end);
+            inp.dispatchEvent(new Event('input'));
+          }
+        } else if (paramKey.includes('.')) {
+          const dotIdx = paramKey.indexOf('.');
+          const mapKey = paramKey.slice(0, dotIdx);
+          const subKey = paramKey.slice(dotIdx + 1);
+          const targetList = getCasePhaseList(activeCase, phase);
+          targetList[stepIdx].with = targetList[stepIdx].with || {};
+          const mapObj = { ...(targetList[stepIdx].with[mapKey] || {}) };
+          const curVal = String(mapObj[subKey] ?? '');
+          mapObj[subKey] = curVal ? (curVal + tok) : tok;
+          targetList[stepIdx].with[mapKey] = mapObj;
+          state.tcDirty = true;
+        } else {
+          const targetList = getCasePhaseList(activeCase, phase);
+          targetList[stepIdx].with = targetList[stepIdx].with || {};
+          const curVal = targetList[stepIdx].with[paramKey];
+          if (typeof curVal === 'string' && curVal.length > 0 && !curVal.startsWith('$')) {
+            targetList[stepIdx].with[paramKey] = curVal + tok;
+          } else {
+            targetList[stepIdx].with[paramKey] = tok;
+          }
+          state.tcDirty = true;
+        }
+        backdrop.style.display = 'none';
+        if (phase !== 'raw' && phase !== 'input') render();
+      };
       const draw = (q) => {
         const ql = (q || '').toLowerCase();
-        const items = allTokens.filter(x => x.token.toLowerCase().includes(ql));
-        listEl.innerHTML = items.map(x =>
-          '<div class="suggest-item" data-use-tok="' + escapeHtml(x.token) + '"><span style="font-family:var(--mono);font-size:12px">' + escapeHtml(x.token) + '</span><span class="chip app">' + escapeHtml(x.kind) + '</span></div>'
+        curItems = allTokens.filter(x => x.token.toLowerCase().includes(ql));
+        if (state.tokIdx >= curItems.length) state.tokIdx = 0;
+        listEl.innerHTML = curItems.map((x, idx) =>
+          '<div class="suggest-item ' + (idx === state.tokIdx ? 'active' : '') + '" data-use-tok="' + escapeHtml(x.token) + '"><span style="font-family:var(--mono);font-size:12px">' + escapeHtml(x.token) + '</span><span class="chip app">' + escapeHtml(x.kind) + '</span></div>'
         ).join('') || '<p style="font-size:12px;color:var(--muted)">No $data, $vars, or $env tokens found yet.</p>';
         listEl.querySelectorAll('[data-use-tok]').forEach(el => {
-          el.onclick = () => {
-            const tok = el.getAttribute('data-use-tok');
-            const targetList = getCasePhaseList(activeCase, phase);
-            targetList[stepIdx].with = targetList[stepIdx].with || {};
-            targetList[stepIdx].with[paramKey] = tok;
-            state.tcDirty = true;
-            backdrop.style.display = 'none';
-            render();
-          };
+          el.onclick = () => applyToken(el.getAttribute('data-use-tok'));
         });
       };
+      state.tokIdx = 0;
       filterInput.value = '';
-      filterInput.oninput = () => draw(filterInput.value);
+      filterInput.oninput = () => { state.tokIdx = 0; draw(filterInput.value); };
+      filterInput.onkeydown = (e) => {
+        if (curItems.length === 0) return;
+        if (e.key === 'ArrowDown') { e.preventDefault(); state.tokIdx = (state.tokIdx + 1) % curItems.length; draw(filterInput.value); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); state.tokIdx = (state.tokIdx - 1 + curItems.length) % curItems.length; draw(filterInput.value); }
+        else if (e.key === 'Enter') { e.preventDefault(); applyToken(curItems[state.tokIdx]?.token || curItems[0].token); }
+      };
       draw('');
       backdrop.style.display = 'flex';
       filterInput.focus();
     }
 
     // --- Smart Visual Locator Builder Modal ---
+    const WEB_LOC_STRATS = [
+      ['role', 'role (getByRole)'],
+      ['label', 'label (getByLabel)'],
+      ['placeholder', 'placeholder (getByPlaceholder)'],
+      ['testId', 'testId (getByTestId)'],
+      ['text', 'text (getByText)'],
+      ['altText', 'altText (getByAltText)'],
+      ['title', 'title (getByTitle)'],
+      ['css', 'css (CSS selector)'],
+      ['xpath', 'xpath (XPath)'],
+      ['locator', 'locator (Playwright selector)'],
+    ];
+    const MOBILE_LOC_STRATS = [
+      ['accessibilityId', 'accessibilityId (~ Appium)'],
+      ['id', 'id (resource-id)'],
+      ['xpath', 'xpath (XPath)'],
+      ['className', 'className (Mobile UI class)'],
+      ['text', 'text (visible text)'],
+      ['androidUiAutomator', 'androidUiAutomator (UiSelector)'],
+      ['iosPredicate', 'iosPredicate (NSPredicate)'],
+    ];
+    function populateLocByOptions(engine, selectedBy) {
+      const sel = document.getElementById('loc-by');
+      if (!sel) return;
+      const list = engine === 'mobile' ? MOBILE_LOC_STRATS : WEB_LOC_STRATS;
+      sel.innerHTML = list.map(([v, label]) => '<option value="' + v + '">' + label + '</option>').join('');
+      sel.value = list.some(([v]) => v === selectedBy) ? selectedBy : list[0][0];
+    }
+
     function openLocatorModal(phase, stepIdx, paramKey) {
       state.activeParamTarget = { phase, stepIdx, paramKey };
       const activeCase = getActiveCase();
@@ -1243,12 +2155,28 @@ export function renderStudioClientScript(): string {
       const existing = step?.with?.[paramKey];
       const mobileStrats = ['accessibilityId', 'id', 'className', 'androidUiAutomator', 'iosPredicate'];
       const isMob = Boolean(step?.action?.startsWith('mobile.')) || (typeof existing === 'object' && existing !== null && mobileStrats.includes(existing.by));
-      document.getElementById('loc-engine').value = isMob ? 'mobile' : 'web';
-      document.getElementById('loc-by').value = (typeof existing === 'object' && existing?.by) ? existing.by : (isMob ? 'accessibilityId' : 'role');
+      const eng = isMob ? 'mobile' : 'web';
+      document.getElementById('loc-engine').value = eng;
+      populateLocByOptions(eng, (typeof existing === 'object' && existing?.by) ? existing.by : (isMob ? 'accessibilityId' : 'role'));
       document.getElementById('loc-val').value = (typeof existing === 'object' && existing?.value) ? existing.value : (typeof existing === 'string' ? existing : '');
       document.getElementById('loc-name').value = (typeof existing === 'object' && existing?.name) ? existing.name : '';
-      document.getElementById('loc-frame').value = (typeof existing === 'object' && existing?.frame) ? existing.frame : '';
+      const frameVal = typeof existing === 'object' && existing?.frame
+        ? (Array.isArray(existing.frame) ? existing.frame.join(', ') : existing.frame)
+        : '';
+      document.getElementById('loc-frame').value = frameVal;
       document.getElementById('loc-frame').disabled = isMob;
+      document.getElementById('loc-exact').checked = Boolean(typeof existing === 'object' && existing?.exact);
+      document.getElementById('loc-nth').value = (typeof existing === 'object' && existing?.nth !== undefined) ? existing.nth : '';
+      document.getElementById('loc-has-text').value = (typeof existing === 'object' && existing?.hasText) ? existing.hasText : '';
+      document.getElementById('loc-has-not-text').value = (typeof existing === 'object' && existing?.hasNotText) ? existing.hasNotText : '';
+      const preservedKeys = (typeof existing === 'object' && existing !== null)
+        ? Object.keys(existing).filter(k => !['by', 'value', 'name', 'frame', 'exact', 'nth', 'hasText', 'hasNotText'].includes(k))
+        : [];
+      const noteEl = document.getElementById('loc-preserved-note');
+      if (noteEl) {
+        noteEl.style.display = preservedKeys.length ? 'block' : 'none';
+        noteEl.textContent = preservedKeys.length ? ('Preserving advanced fields: ' + preservedKeys.join(', ')) : '';
+      }
       const errEl = document.getElementById('loc-error');
       if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
       document.getElementById('loc-backdrop').style.display = 'flex';
@@ -1276,15 +2204,17 @@ export function renderStudioClientScript(): string {
     }
 
     async function openSuite(rel) {
+      if (rel !== state.suitePath && !(await confirmDiscardDirty())) return;
       const res = await api('/api/suite?path=' + encodeURIComponent(rel));
       state.suitePath = rel;
       state.suiteObj = res.suite;
+      state.suiteDirty = false;
     }
 
     function renderSuiteTab(root) {
       const listHtml = renderFolderTree(state.files.tree?.suites || [], { kind: 'suite', activePath: state.suitePath });
 
-      let bodyHtml = '<p style="color:var(--muted)">Select or create a JSON test suite.</p>';
+      let bodyHtml = '<div class="empty-state"><h3>No Test Suite Selected</h3><p>Select a <code>.suite.json</code> file or create a new parallel execution suite.</p><button id="btn-empty-new-suite" type="button" class="primary">+ Create JSON Suite</button></div>';
       if (state.suiteObj) {
         const s = state.suiteObj;
         const selectedTests = new Set((s.tests || []).map(t => normalizeSuiteTestPath(state.suitePath, t)));
@@ -1307,17 +2237,29 @@ export function renderStudioClientScript(): string {
           '</div>'
         ).join('');
 
+        const setupOpts = '<option value="">(none)</option>' + state.files.tests.map(t => {
+          const rel = computeRelativePath(state.suitePath, t);
+          return '<option value="' + escapeHtml(rel) + '"' + (s.setup === rel ? ' selected' : '') + '>' + escapeHtml(t) + '</option>';
+        }).join('');
+        const teardownOpts = '<option value="">(none)</option>' + state.files.tests.map(t => {
+          const rel = computeRelativePath(state.suitePath, t);
+          return '<option value="' + escapeHtml(rel) + '"' + (s.teardown === rel ? ' selected' : '') + '>' + escapeHtml(t) + '</option>';
+        }).join('');
+
         bodyHtml =
           '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">' +
-            '<strong style="font-family:var(--mono)">' + escapeHtml(state.suitePath) + '</strong>' +
-            '<div style="display:flex;gap:6px"><button id="btn-suite-save">Save Suite</button><button id="btn-suite-del" class="danger">Delete</button><button id="btn-suite-run" class="primary">Run Suite</button></div>' +
+            '<strong style="font-family:var(--mono)">' + escapeHtml(state.suitePath) + (state.suiteDirty ? ' *' : '') + '</strong>' +
+            '<div style="display:flex;gap:6px"><button id="btn-suite-save">Save Suite</button><button id="btn-suite-del" class="danger">Delete</button><button id="btn-suite-run" class="primary"' + (state.liveRunning ? ' disabled' : '') + '>Run Suite</button></div>' +
           '</div>' +
           '<div class="card"><div class="field-grid">' +
             '<div class="field"><label>name</label><input id="su-name" value="' + escapeHtml(s.name || '') + '" /></div>' +
             '<div class="field"><label>description</label><input id="su-desc" value="' + escapeHtml(s.description || '') + '" /></div>' +
             '<div class="field"><label>workers (parallel)</label><input id="su-workers" type="number" min="1" max="32" value="' + escapeHtml(s.workers ?? 1) + '" /></div>' +
             '<div class="field"><label>retries</label><input id="su-retries" type="number" min="0" max="5" value="' + escapeHtml(s.retries ?? 0) + '" /></div>' +
-            '<div class="field"><label for="su-run-tags">run tag filter (optional)</label><input id="su-run-tags" name="su-run-tags" autocomplete="off" placeholder="smoke, regression…" value="' + escapeHtml(state.suiteRunTags || '') + '" /></div>' +
+            '<div class="field"><label>suite setup YAML (runs once before workers)</label><select id="su-setup">' + setupOpts + '</select></div>' +
+            '<div class="field"><label>suite teardown YAML (runs once after workers)</label><select id="su-teardown">' + teardownOpts + '</select></div>' +
+            '<div class="field"><label for="su-run-tags">include tags (optional)</label><input id="su-run-tags" name="su-run-tags" autocomplete="off" placeholder="smoke, regression…" value="' + escapeHtml(state.suiteRunTags || '') + '" /></div>' +
+            '<div class="field"><label for="su-run-exclude-tags">exclude tags (optional)</label><input id="su-run-exclude-tags" name="su-run-exclude-tags" autocomplete="off" placeholder="slow, flaky…" value="' + escapeHtml(state.suiteRunExcludeTags || '') + '" /></div>' +
             '<div class="field"><label for="su-run-shard">shard (optional, e.g. 1/2)</label><input id="su-run-shard" name="su-run-shard" autocomplete="off" placeholder="1/2…" value="' + escapeHtml(state.suiteRunShard || '') + '" /></div>' +
           '</div><label style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:13px"><input id="su-stop" type="checkbox"' + (s.stopOnFailure ? ' checked' : '') + ' /> stopOnFailure</label></div>' +
           '<div class="card"><strong style="display:block;margin-bottom:8px">Included YAML Test Assets (Grouped by Folder)</strong>' + (checkboxes || '<p style="color:var(--muted);font-size:12px">No YAML files.</p>') + '</div>';
@@ -1345,6 +2287,8 @@ export function renderStudioClientScript(): string {
       });
       document.getElementById('btn-suite-folder').onclick = () => promptCreateFolder('suites');
       document.getElementById('btn-suite-new').onclick = () => createNewSuite('suites').catch(e => showError(e.message));
+      const emptySuBtn = document.getElementById('btn-empty-new-suite');
+      if (emptySuBtn) emptySuBtn.onclick = () => createNewSuite('suites').catch(e => showError(e.message));
       if (!state.suiteObj) return;
       root.querySelectorAll('[data-suite-toggle-dir]').forEach(btn => {
         btn.onclick = () => {
@@ -1352,28 +2296,34 @@ export function renderStudioClientScript(): string {
           const boxes = Array.from(root.querySelectorAll('[data-suite-dir]')).filter(b => b.getAttribute('data-suite-dir') === dir);
           const allChecked = boxes.every(b => b.checked);
           boxes.forEach(b => { b.checked = !allChecked; });
+          state.suiteDirty = true;
         };
       });
-      document.getElementById('su-name').oninput = (e) => { state.suiteObj.name = e.target.value; };
-      document.getElementById('su-desc').oninput = (e) => { state.suiteObj.description = e.target.value; };
-      document.getElementById('su-workers').oninput = (e) => { state.suiteObj.workers = Number(e.target.value) || 1; };
-      document.getElementById('su-retries').oninput = (e) => { state.suiteObj.retries = Number(e.target.value) || 0; };
+      root.querySelectorAll('[data-suite-test]').forEach(cb => { cb.onchange = () => { state.suiteDirty = true; }; });
+      document.getElementById('su-name').oninput = (e) => { state.suiteObj.name = e.target.value; state.suiteDirty = true; };
+      document.getElementById('su-desc').oninput = (e) => { state.suiteObj.description = e.target.value; state.suiteDirty = true; };
+      document.getElementById('su-workers').oninput = (e) => { state.suiteObj.workers = Number(e.target.value) || 1; state.suiteDirty = true; };
+      document.getElementById('su-retries').oninput = (e) => { state.suiteObj.retries = Number(e.target.value) || 0; state.suiteDirty = true; };
+      document.getElementById('su-setup').onchange = (e) => { if (e.target.value) state.suiteObj.setup = e.target.value; else delete state.suiteObj.setup; state.suiteDirty = true; };
+      document.getElementById('su-teardown').onchange = (e) => { if (e.target.value) state.suiteObj.teardown = e.target.value; else delete state.suiteObj.teardown; state.suiteDirty = true; };
       document.getElementById('su-run-tags').oninput = (e) => { state.suiteRunTags = e.target.value; };
+      document.getElementById('su-run-exclude-tags').oninput = (e) => { state.suiteRunExcludeTags = e.target.value; };
       document.getElementById('su-run-shard').oninput = (e) => { state.suiteRunShard = e.target.value; };
-      document.getElementById('su-stop').onchange = (e) => { state.suiteObj.stopOnFailure = e.target.checked; };
-      document.getElementById('btn-suite-save').onclick = () => saveSuite().catch(e => showError(e.message));
+      document.getElementById('su-stop').onchange = (e) => { state.suiteObj.stopOnFailure = e.target.checked; state.suiteDirty = true; };
+      document.getElementById('btn-suite-save').onclick = () => saveSuite().then(render).catch(e => showError(e.message));
       document.getElementById('btn-suite-run').onclick = async () => {
         try {
           await saveSuite();
           const tags = (state.suiteRunTags || '').split(',').map(x => x.trim()).filter(Boolean);
+          const excludeTags = (state.suiteRunExcludeTags || '').split(',').map(x => x.trim()).filter(Boolean);
           const shard = (state.suiteRunShard || '').trim() || undefined;
-          await runTarget(state.suitePath, undefined, { ...(tags.length ? { tags } : {}), ...(shard ? { shard } : {}) });
+          await runTarget(state.suitePath, undefined, { ...(tags.length ? { tags } : {}), ...(excludeTags.length ? { excludeTags } : {}), ...(shard ? { shard } : {}) });
         } catch (e) { showError(e.message); }
       };
       document.getElementById('btn-suite-del').onclick = async () => {
         if (!(await openConfirmDialog('Delete Test Suite', 'Permanently delete "' + state.suitePath + '"?', 'Delete', true))) return;
         await api('/api/suite?path=' + encodeURIComponent(state.suitePath), { method: 'DELETE' });
-        state.suitePath = ''; state.suiteObj = null;
+        state.suitePath = ''; state.suiteObj = null; state.suiteDirty = false;
         await refreshFiles(); render();
       };
     }
@@ -1381,17 +2331,23 @@ export function renderStudioClientScript(): string {
     async function saveSuite(overrideTests) {
       if (overrideTests) { state.suiteObj.tests = overrideTests; }
       else {
-        const checked = Array.from(document.querySelectorAll('[data-suite-test]:checked'))
-          .map(el => computeRelativePath(state.suitePath, el.getAttribute('data-suite-test')));
-        if (checked.length > 0) state.suiteObj.tests = checked;
+        const checkedSet = new Set(
+          Array.from(document.querySelectorAll('[data-suite-test]:checked'))
+            .map(el => computeRelativePath(state.suitePath, el.getAttribute('data-suite-test'))),
+        );
+        const existingOrdered = (state.suiteObj.tests || []).filter(t => checkedSet.has(t));
+        const newlyAdded = Array.from(checkedSet).filter(t => !existingOrdered.includes(t));
+        state.suiteObj.tests = [...existingOrdered, ...newlyAdded];
       }
       const saved = await api('/api/suite', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: state.suitePath, suite: state.suiteObj }) });
       state.suiteObj = saved.suite;
+      state.suiteDirty = false;
       showToast('Saved ' + state.suitePath);
     }
 
     // --- Tab 4: Visual Test Data Builder + Themed Code View ---
     async function openDataFile(rel) {
+      if (rel !== state.dataPath && !(await confirmDiscardDirty())) return;
       const res = await api('/api/data?path=' + encodeURIComponent(rel));
       state.dataPath = rel;
       state.dataContent = res.content;
@@ -1400,6 +2356,7 @@ export function renderStudioClientScript(): string {
       state.dataMode = (state.dataIsDynamic || !state.dataStructured) ? 'code' : 'visual';
       state.dataKeys = res.keys || [];
       state.dataPreview = res.preview;
+      state.dataDirty = false;
     }
 
     function renderVisualDataGroups(obj) {
@@ -1533,6 +2490,7 @@ export function renderStudioClientScript(): string {
             const g = await openPromptDialog('Add Data Group', 'Enter a group name (e.g. customer, order):', 'user', 'customer');
             if (!g) return;
             state.dataStructured[g] = { field: 'value' };
+            state.dataDirty = true;
             render();
           };
         }
@@ -1542,14 +2500,15 @@ export function renderStudioClientScript(): string {
             const f = await openPromptDialog('Add Field', 'Enter a field name inside $data.' + g + ':', 'key', 'email');
             if (!f) return;
             state.dataStructured[g][f] = '';
+            state.dataDirty = true;
             render();
           };
         });
         root.querySelectorAll('[data-del-group]').forEach(btn => {
-          btn.onclick = () => { delete state.dataStructured[btn.getAttribute('data-del-group')]; render(); };
+          btn.onclick = () => { delete state.dataStructured[btn.getAttribute('data-del-group')]; state.dataDirty = true; render(); };
         });
         root.querySelectorAll('[data-ddel]').forEach(btn => {
-          btn.onclick = () => { delete state.dataStructured[btn.getAttribute('data-dg')][btn.getAttribute('data-dk')]; render(); };
+          btn.onclick = () => { delete state.dataStructured[btn.getAttribute('data-dg')][btn.getAttribute('data-dk')]; state.dataDirty = true; render(); };
         });
         root.querySelectorAll('[data-dval]').forEach(inp => {
           inp.oninput = (e) => {
@@ -1561,6 +2520,7 @@ export function renderStudioClientScript(): string {
             } else if (typeof cur === 'number') state.dataStructured[g][k] = Number(raw);
             else if (typeof cur === 'boolean') state.dataStructured[g][k] = raw === 'true';
             else state.dataStructured[g][k] = raw;
+            state.dataDirty = true;
           };
         });
         root.querySelectorAll('[data-dtype]').forEach(sel => {
@@ -1572,6 +2532,7 @@ export function renderStudioClientScript(): string {
             else if (t === 'boolean') state.dataStructured[g][k] = Boolean(cur);
             else if (t === 'json') state.dataStructured[g][k] = (typeof cur === 'object' && cur !== null) ? cur : {};
             else state.dataStructured[g][k] = (typeof cur === 'object' && cur !== null) ? JSON.stringify(cur) : String(cur ?? '');
+            state.dataDirty = true;
             render();
           };
         });
@@ -1585,6 +2546,7 @@ export function renderStudioClientScript(): string {
             } else if (typeof cur === 'number') state.dataStructured[k] = Number(raw);
             else if (typeof cur === 'boolean') state.dataStructured[k] = raw === 'true';
             else state.dataStructured[k] = raw;
+            state.dataDirty = true;
           };
         });
         root.querySelectorAll('[data-copy]').forEach(el => {
@@ -1593,7 +2555,18 @@ export function renderStudioClientScript(): string {
       } else {
         const ta = document.getElementById('data-editor');
         ta.value = state.dataContent;
-        ta.oninput = () => { state.dataContent = ta.value; };
+        ta.oninput = () => { state.dataContent = ta.value; state.dataDirty = true; };
+        ta.onkeydown = (e) => {
+          if (e.key === 'Tab') {
+            e.preventDefault();
+            const s = ta.selectionStart;
+            const end = ta.selectionEnd;
+            ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(end);
+            ta.selectionStart = ta.selectionEnd = s + 2;
+            state.dataContent = ta.value;
+            state.dataDirty = true;
+          }
+        };
       }
 
       document.getElementById('btn-data-save').onclick = async () => {
@@ -1602,6 +2575,7 @@ export function renderStudioClientScript(): string {
             ? { path: state.dataPath, dataObject: state.dataStructured }
             : { path: state.dataPath, content: state.dataContent };
           await api('/api/data', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+          state.dataDirty = false;
           await openDataFile(state.dataPath);
           showToast('Saved ' + state.dataPath);
           render();
@@ -1610,7 +2584,7 @@ export function renderStudioClientScript(): string {
       document.getElementById('btn-data-del').onclick = async () => {
         if (!(await openConfirmDialog('Delete Data File', 'Permanently delete "' + state.dataPath + '"?', 'Delete', true))) return;
         await api('/api/data?path=' + encodeURIComponent(state.dataPath), { method: 'DELETE' });
-        state.dataPath = ''; await refreshFiles(); render();
+        state.dataPath = ''; state.dataDirty = false; await refreshFiles(); render();
       };
     }
 
@@ -1630,6 +2604,7 @@ export function renderStudioClientScript(): string {
 
     async function loadDbTables() {
       const res = await api('/api/db/tables?app=' + encodeURIComponent(state.selectedApp));
+      state.dbConfigured = res.configured !== false;
       state.dbTables = res.tables || [];
       state.dbDialect = res.dialect || 'sqlite';
       if (!state.dbSql && state.dbTables[0]) {
@@ -1639,37 +2614,59 @@ export function renderStudioClientScript(): string {
 
     function renderDatabaseTab(root) {
       const tableList = state.dbTables.map(t =>
-        '<button type="button" class="list-item" style="width:100%;text-align:left" data-db-table="' + escapeHtml(t) + '"><span style="font-family:var(--mono)">' + escapeHtml(t) + '</span><span class="chip">' + escapeHtml(state.dbDialect || 'table') + '</span></button>'
+        '<button type="button" class="list-item ' + (state.dbActiveTable === t ? 'active' : '') + '" style="width:100%;text-align:left" data-db-table="' + escapeHtml(t) + '"><span style="font-family:var(--mono)">' + escapeHtml(t) + '</span><span class="chip">' + escapeHtml(state.dbDialect || 'table') + '</span></button>'
       ).join('');
 
       let schemaHtml = '';
       if (state.dbColumns && state.dbColumns.length > 0) {
-        schemaHtml = '<div class="card"><strong>Columns (' + escapeHtml(state.dbActiveTable || '') + ')</strong><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">' +
-          state.dbColumns.map(c => '<span class="chip">' + escapeHtml(c.name) + ': ' + escapeHtml(c.type) + '</span>').join('') +
+        schemaHtml = '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><strong>Columns (' + escapeHtml(state.dbActiveTable || '') + ')</strong><button id="btn-db-preview-top" type="button" class="icon-btn">Query Top 50 ▶</button></div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">' +
+          state.dbColumns.map(c => '<button type="button" class="chip chip-btn" data-db-ins-col="' + escapeHtml(c.name) + '" title="Click to insert column into SQL">' + escapeHtml(c.name) + ': ' + escapeHtml(c.type) + (c.nullable ? ' (null)' : '') + '</button>').join('') +
         '</div></div>';
       }
 
       let resultHtml = '<p style="color:var(--muted);font-size:13px">Run a read-only query to inspect test data.</p>';
-      if (state.dbResult) {
+      if (!state.dbConfigured) {
+        resultHtml = '<div class="empty-state"><h3>No Read-Only Database Configured for "' + escapeHtml(state.selectedApp) + '"</h3><p>Add a <code>db</code> or <code>createDbAdapter</code> block in <code>qakit.config.ts</code> (e.g. <code>@qakit-pw/db-postgres</code>, <code>@qakit-pw/db-mysql</code>, or SQLite) to browse tables and generate <code>db.assertRow</code> steps.</p></div>';
+      } else if (state.dbResult) {
         const cols = state.dbResult.columns || [];
         const rows = state.dbResult.rows || [];
         const truncNote = state.dbResult.truncated
           ? ' <span class="chip warn">Truncated at 200 of <span class="num">' + escapeHtml(state.dbResult.totalRows) + '</span> rows</span>'
           : '';
-        resultHtml = '<div role="status" aria-live="polite" style="font-size:12px;color:var(--muted);margin-bottom:8px">Returned <span class="num">' + escapeHtml(rows.length) + '</span> row(s)' + truncNote + '</div>' +
-          '<div style="overflow-x:auto"><table><thead><tr>' + cols.map(c => '<th>' + escapeHtml(c) + '</th>').join('') + '</tr></thead><tbody>' +
-          rows.map(r => '<tr>' + cols.map(c => '<td style="font-family:var(--mono)">' + escapeHtml(typeof r[c] === 'object' && r[c] !== null ? JSON.stringify(r[c]) : r[c]) + '</td>').join('') + '</tr>').join('') +
+        resultHtml = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">' +
+          '<div role="status" aria-live="polite" style="font-size:12px;color:var(--muted)">Returned <span class="num">' + escapeHtml(rows.length) + '</span> row(s)' + truncNote + '</div>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+            '<button id="btn-db-add-count" type="button" class="icon-btn">+ Add db.assertCount</button>' +
+            '<button id="btn-db-exp-csv" type="button" class="icon-btn">Export CSV</button>' +
+            '<button id="btn-db-exp-json" type="button" class="icon-btn">Export JSON</button>' +
+          '</div>' +
+        '</div>' +
+          '<div style="overflow-x:auto"><table><thead><tr>' + cols.map(c => '<th>' + escapeHtml(c) + '</th>').join('') + (rows.length ? '<th>Assert</th>' : '') + '</tr></thead><tbody>' +
+          rows.map((r, rIdx) => '<tr>' + cols.map(c => {
+            const v = r[c];
+            if (v === null || v === undefined) return '<td><span class="null-badge">NULL</span></td>';
+            const txt = typeof v === 'object' ? JSON.stringify(v) : String(v);
+            return '<td style="font-family:var(--mono)">' + escapeHtml(txt) + '</td>';
+          }).join('') + '<td><button type="button" class="icon-btn" data-db-assert-row="' + rIdx + '" title="Insert db.assertRow into active YAML test">+ Assert</button></td></tr>').join('') +
           '</tbody></table></div>';
       }
 
+      const historyOpts = state.dbHistory.length
+        ? '<select id="db-history-sel" style="max-width:260px"><option value="">Query history (' + state.dbHistory.length + ')...</option>' +
+            state.dbHistory.map((h, i) => '<option value="' + i + '">' + escapeHtml(h.slice(0, 60)) + '</option>').join('') + '</select>'
+        : '';
+
+      const prevDbScroll = root.querySelector('.split > .scroll')?.scrollTop || 0;
       root.innerHTML = '<div class="split">' +
         '<div class="list-pane"><div class="pane-head"><span>Tables (' + escapeHtml(state.selectedApp) + ')</span><span class="chip pass">' + escapeHtml((state.dbDialect || 'ro').toUpperCase()) + '</span></div>' +
-        '<div class="scroll" style="padding:10px">' + (tableList || '<div style="font-size:12px;color:var(--muted)">No tables</div>') + '</div></div>' +
-        '<div class="scroll">' +
-          '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong>Read-Only Query (' + escapeHtml(state.dbDialect || 'sql') + ')</strong><button id="btn-db-run" type="button" class="primary">Run Query</button></div><label for="db-sql-input" style="display:block;font-size:11px;color:var(--muted);margin-bottom:4px">SQL / MongoDB Query</label><textarea id="db-sql-input" name="db-sql-input" spellcheck="false" class="code-area" style="min-height:95px"></textarea><div class="field" style="margin-top:8px"><label for="db-params-input">JSON params (optional array, e.g. ["order-1"])</label><input id="db-params-input" name="db-params-input" spellcheck="false" autocomplete="off" placeholder="[…] " value="' + escapeHtml(state.dbParamsRaw || '') + '" /></div></div>' +
+        '<div class="scroll" style="padding:10px">' + (tableList || '<div style="font-size:12px;color:var(--muted)">' + (state.dbConfigured ? 'No tables' : 'Not configured') + '</div>') + '</div></div>' +
+        '<div class="scroll" id="db-right-scroll">' +
+          '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap"><strong>Read-Only Query (' + escapeHtml(state.dbDialect || 'sql') + ')</strong><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">' + historyOpts + '<button id="btn-db-sql-tok" type="button" class="icon-btn">{$}</button>' + (state.dbDialect !== 'mongodb' ? '<button id="btn-db-explain" type="button" class="icon-btn">EXPLAIN</button>' : '') + '<button id="btn-db-run" type="button" class="primary">Run Query (Ctrl+Enter)</button></div></div><label for="db-sql-input" style="display:block;font-size:11px;color:var(--muted);margin-bottom:4px">SQL / MongoDB Query</label><textarea id="db-sql-input" name="db-sql-input" spellcheck="false" class="code-area" style="min-height:95px"></textarea><div class="field" style="margin-top:8px"><label for="db-params-input">JSON params (optional array, e.g. ["order-1"])</label><input id="db-params-input" name="db-params-input" spellcheck="false" autocomplete="off" placeholder="[…] " value="' + escapeHtml(state.dbParamsRaw || '') + '" /></div></div>' +
           schemaHtml +
           '<div class="card">' + resultHtml + '</div>' +
         '</div></div>';
+      const dbScrollEl = document.getElementById('db-right-scroll');
+      if (dbScrollEl && prevDbScroll > 0) dbScrollEl.scrollTop = prevDbScroll;
 
       const ta = document.getElementById('db-sql-input');
       ta.value = state.dbSql;
@@ -1683,11 +2680,78 @@ export function renderStudioClientScript(): string {
             params = JSON.parse(state.dbParamsRaw);
             if (!Array.isArray(params)) throw new Error('JSON params must be an array.');
           }
+          if (state.dbSql && !state.dbHistory.includes(state.dbSql)) {
+            state.dbHistory = [state.dbSql, ...state.dbHistory].slice(0, 15);
+          }
           state.dbResult = await api('/api/db/query', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ appId: state.selectedApp, sql: state.dbSql, params }) });
           render();
         } catch (e) { showError(e.message); }
       };
+      ta.onkeydown = (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runQuery(); } };
       document.getElementById('btn-db-run').onclick = runQuery;
+      document.getElementById('btn-db-sql-tok').onclick = () => openTokenModal('input', 0, 'db-sql-input');
+      const histSel = document.getElementById('db-history-sel');
+      if (histSel) histSel.onchange = (e) => { if (e.target.value !== '') { state.dbSql = state.dbHistory[Number(e.target.value)]; render(); } };
+      const prevBtn = document.getElementById('btn-db-preview-top');
+      if (prevBtn) prevBtn.onclick = () => {
+        if (state.dbActiveTable) state.dbSql = buildTablePreviewQuery(state.dbActiveTable, state.dbDialect);
+        runQuery();
+      };
+      const explainBtn = document.getElementById('btn-db-explain');
+      if (explainBtn) explainBtn.onclick = () => {
+        const prefix = state.dbDialect === 'sqlite' ? 'EXPLAIN QUERY PLAN ' : 'EXPLAIN ';
+        if (!/^EXPLAIN\\b/i.test(state.dbSql.trim())) state.dbSql = prefix + state.dbSql.trim();
+        runQuery();
+      };
+      root.querySelectorAll('[data-db-ins-col]').forEach(btn => {
+        btn.onclick = () => {
+          const col = btn.getAttribute('data-db-ins-col');
+          const s = ta.selectionStart ?? ta.value.length;
+          ta.value = ta.value.slice(0, s) + col + ta.value.slice(ta.selectionEnd ?? s);
+          state.dbSql = ta.value;
+          ta.focus();
+        };
+      });
+      const addCountBtn = document.getElementById('btn-db-add-count');
+      if (addCountBtn && state.dbResult) {
+        addCountBtn.onclick = () => {
+          const ac = getActiveCase();
+          if (!ac) { showError('Open a YAML Test Case first to insert a DB step.'); return; }
+          getCasePhaseList(ac, 'steps').push({ name: 'Assert DB row count', action: 'db.assertCount', with: { sql: state.dbSql, exact: state.dbResult.totalRows ?? state.dbResult.rows.length } });
+          state.tcDirty = true;
+          showToast('Inserted db.assertCount into ' + state.tcPath);
+          switchTab('testcase');
+        };
+      }
+      root.querySelectorAll('[data-db-assert-row]').forEach(btn => {
+        btn.onclick = () => {
+          const ac = getActiveCase();
+          if (!ac) { showError('Open a YAML Test Case first to insert a DB step.'); return; }
+          const row = state.dbResult?.rows?.[Number(btn.getAttribute('data-db-assert-row'))];
+          if (!row) return;
+          getCasePhaseList(ac, 'steps').push({ name: 'Assert DB row matches', action: 'db.assertRow', with: { sql: state.dbSql, expected: row } });
+          state.tcDirty = true;
+          showToast('Inserted db.assertRow into ' + state.tcPath);
+          switchTab('testcase');
+        };
+      });
+      const expJsonBtn = document.getElementById('btn-db-exp-json');
+      if (expJsonBtn && state.dbResult) {
+        expJsonBtn.onclick = () => {
+          const blob = new Blob([JSON.stringify(state.dbResult.rows || [], null, 2)], { type: 'application/json' });
+          const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = (state.dbActiveTable || 'query') + '.json'; a.click();
+        };
+      }
+      const expCsvBtn = document.getElementById('btn-db-exp-csv');
+      if (expCsvBtn && state.dbResult) {
+        expCsvBtn.onclick = () => {
+          const cols = state.dbResult.columns || [];
+          const esc = (v) => '"' + String(v ?? '').replaceAll('"', '""') + '"';
+          const lines = [cols.map(esc).join(','), ...(state.dbResult.rows || []).map(r => cols.map(c => esc(typeof r[c] === 'object' && r[c] !== null ? JSON.stringify(r[c]) : r[c])).join(','))];
+          const blob = new Blob([lines.join('\\n')], { type: 'text/csv' });
+          const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = (state.dbActiveTable || 'query') + '.csv'; a.click();
+        };
+      }
       root.querySelectorAll('[data-db-table]').forEach(el => {
         el.onclick = async () => {
           const tbl = el.getAttribute('data-db-table');
@@ -1697,7 +2761,7 @@ export function renderStudioClientScript(): string {
             const colRes = await api('/api/db/columns?app=' + encodeURIComponent(state.selectedApp) + '&table=' + encodeURIComponent(tbl));
             state.dbColumns = colRes.columns || [];
           } catch { state.dbColumns = []; }
-          await runQuery();
+          render();
         };
       });
     }
@@ -1733,6 +2797,8 @@ export function renderStudioClientScript(): string {
         state.envFile,
       ]));
 
+      const envEntriesList = Object.entries(c.environments || {});
+      const enabledCount = c.enabledActionCount ?? c.actions.filter(a => a.enabled !== false).length;
       root.innerHTML = '<div class="scroll">' +
         '<h2 style="margin:0 0 14px;font-size:18px">Workspace Configuration & .env Manager</h2>' +
         '<div class="card">' +
@@ -1746,9 +2812,27 @@ export function renderStudioClientScript(): string {
             (envRows || '<tr><td colspan="3" style="color:var(--muted)">No variables in ' + escapeHtml(state.envFile) + '. Click "+ Add Variable".</td></tr>') +
           '</tbody></table>' +
         '</div>' +
-        '<div class="card"><strong>Target Apps &amp; Domain Packs</strong><table style="margin-top:8px"><thead><tr><th>App ID</th><th>Base URL</th><th>Capabilities</th><th>Domain Packs</th><th>DB</th><th>Actions</th></tr></thead><tbody>' +
-          c.apps.map(a => '<tr><td style="font-family:var(--mono)">' + escapeHtml(a.id) + '</td><td style="font-family:var(--mono)">' + escapeHtml(a.baseUrl) + '</td><td>' + escapeHtml(a.capabilities ? a.capabilities.join(', ') : 'all') + '</td><td>' + ((a.domainPacks || []).length ? a.domainPacks.map(p => '<span class="chip app" title="' + escapeHtml(p.description || '') + '">' + escapeHtml(p.domain) + ' (' + p.presetCount + ' presets)</span>').join(' ') : '<span style="color:var(--muted)">none</span>') + '</td><td>' + escapeHtml(a.db ? a.db.type + ' (' + a.db.path + ')' : (a.dbType || 'none')) + '</td><td class="num">' + escapeHtml(a.actionCount) + '</td></tr>').join('') +
-        '</tbody></table></div>' +
+        '<div class="card">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">' +
+            '<strong>Target Apps &amp; Domain Packs (' + c.apps.length + ')</strong>' +
+            '<button id="btn-cfg-add-app" type="button" class="primary icon-btn">+ Add App</button>' +
+          '</div>' +
+          '<table><thead><tr><th>App ID</th><th>Base URL</th><th>Capabilities</th><th>Domain Packs</th><th>DB</th><th>Actions</th><th>Edit</th></tr></thead><tbody>' +
+            c.apps.map(a => '<tr><td style="font-family:var(--mono)">' + escapeHtml(a.id) + '</td><td style="font-family:var(--mono)">' + escapeHtml(a.baseUrl) + '</td><td>' + escapeHtml(a.capabilities ? a.capabilities.join(', ') : 'all') + '</td><td>' + ((a.domainPacks || []).length ? a.domainPacks.map(p => '<span class="chip app" title="' + escapeHtml(p.description || '') + '">' + escapeHtml(p.domain) + ' (' + p.presetCount + ' presets)</span>').join(' ') : '<span style="color:var(--muted)">none</span>') + '</td><td>' + escapeHtml(a.db ? a.db.type + ' (' + a.db.path + ')' : (a.dbType || 'none')) + '</td><td class="num">' + escapeHtml(a.actionCount) + '</td>' +
+            '<td style="white-space:nowrap"><button type="button" class="icon-btn" data-cfg-edit-app="' + escapeHtml(a.id) + '" data-cfg-edit-url="' + escapeHtml(a.baseUrl) + '">✎</button> <button type="button" class="danger icon-btn" data-cfg-del-app="' + escapeHtml(a.id) + '">×</button></td></tr>').join('') +
+          '</tbody></table>' +
+        '</div>' +
+        '<div class="card">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">' +
+            '<strong>Environments (' + envEntriesList.length + ')</strong>' +
+            '<button id="btn-cfg-add-env" type="button" class="icon-btn">+ Add / Edit Environment</button>' +
+          '</div>' +
+          (envEntriesList.length
+            ? '<table><thead><tr><th>Env Name</th><th>App Base URL Overrides</th><th>Actions</th></tr></thead><tbody>' +
+                envEntriesList.map(([eName, eVal]) => '<tr><td style="font-family:var(--mono)">' + escapeHtml(eName) + '</td><td style="font-family:var(--mono);font-size:12px">' + escapeHtml(JSON.stringify(eVal?.apps || {})) + '</td><td><button type="button" class="danger icon-btn" data-cfg-del-env="' + escapeHtml(eName) + '">×</button></td></tr>').join('') +
+              '</tbody></table>'
+            : '<p style="font-size:12px;color:var(--muted);margin:0">No environments configured yet (staging, prod, etc.).</p>') +
+        '</div>' +
         '<div class="card"><strong>External Engine &amp; CLI Health</strong><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">' +
           ['k6', 'nuclei', 'appium'].map(tool => {
             const ok = Boolean(c.plugins?.[tool]);
@@ -1757,11 +2841,11 @@ export function renderStudioClientScript(): string {
         '</div></div>' +
         '<div class="card">' +
           '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">' +
-            '<strong>Registered Action Catalog (' + escapeHtml(c.actions.length) + ')</strong>' +
+            '<strong>Action Catalog (' + escapeHtml(enabledCount) + ' enabled / ' + escapeHtml(c.actions.length) + ' total)</strong>' +
             '<div style="display:flex;gap:6px"><button id="btn-scaffold-action">+ New Custom Action</button><input id="cfg-act-filter" name="cfg-act-filter" aria-label="Filter registered actions" autocomplete="off" placeholder="Filter actions…" value="' + escapeHtml(state.configActionFilter) + '" /></div>' +
           '</div>' +
-          '<div style="max-height:240px;overflow-y:auto"><table><thead><tr><th>Action ID</th><th>Capability</th><th>Scope</th><th>Risk</th><th>Description</th></tr></thead><tbody>' +
-            filteredActions.map(a => '<tr><td style="font-family:var(--mono)">' + escapeHtml(a.id) + '</td><td><span class="chip">' + escapeHtml(a.capability || 'utility') + '</span></td><td><span class="chip ' + (a.scope !== 'global' ? 'app' : '') + '">' + escapeHtml(a.scope) + '</span></td><td>' + escapeHtml(a.riskLevel || 'safe') + '</td><td>' + escapeHtml(a.description) + '</td></tr>').join('') +
+          '<div style="max-height:260px;overflow-y:auto"><table><thead><tr><th>Action ID</th><th>Capability</th><th>Scope</th><th>Status</th><th>Description</th></tr></thead><tbody>' +
+            filteredActions.map(a => '<tr><td style="font-family:var(--mono)">' + escapeHtml(a.id) + '</td><td><span class="chip">' + escapeHtml(a.capability || 'utility') + '</span></td><td><span class="chip ' + (a.scope !== 'global' ? 'app' : '') + '">' + escapeHtml(a.scope) + '</span></td><td>' + (a.enabled === false ? '<span class="chip warn" title="Wire ' + escapeHtml(a.pluginPackage || '') + ' in qakit.config.ts">Optional (' + escapeHtml(a.pluginPackage || 'plugin') + ')</span>' : '<span class="chip pass">Enabled</span>') + '</td><td>' + escapeHtml(a.description) + '</td></tr>').join('') +
           '</tbody></table></div>' +
         '</div>' +
         '<div class="card">' +
@@ -1783,15 +2867,127 @@ export function renderStudioClientScript(): string {
             },
           }, null, 2)) + '</pre>' +
         '</div>' +
-        '<div class="card"><strong>qakit.config.ts</strong><pre class="code-area" style="min-height:140px;overflow-x:auto;margin-top:8px">' + escapeHtml(c.rawConfig) + '</pre></div>' +
+        '<div class="card">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong>qakit.config.ts (Raw TypeScript)</strong><button id="btn-cfg-save-raw" type="button" class="primary icon-btn">Save &amp; Reload Config</button></div>' +
+          '<textarea id="cfg-raw-ta" class="code-area" style="min-height:180px"></textarea>' +
+        '</div>' +
       '</div>';
 
-      document.getElementById('env-file-sel').onchange = async (e) => { await loadEnvFile(e.target.value); render(); };
-      document.getElementById('btn-env-add').onclick = () => { state.envEntries.push({ key: '', value: '', isSecret: false }); render(); };
+      const cfgRawTa = document.getElementById('cfg-raw-ta');
+      if (cfgRawTa) cfgRawTa.value = c.rawConfig || '';
+      const reloadAfterCfg = async () => {
+        state.meta = await api('/api/meta');
+        state.configData = await api('/api/config');
+        const appSel = document.getElementById('global-app');
+        const envSel = document.getElementById('global-env');
+        const appsList = state.meta.apps || [];
+        if (appSel) {
+          appSel.innerHTML = appsList.map(a => '<option value="' + escapeHtml(a.id) + '">' + escapeHtml(a.id) + '</option>').join('');
+          if (!appsList.some(a => a.id === state.selectedApp)) {
+            state.selectedApp = appsList[0]?.id || '';
+          }
+          appSel.value = state.selectedApp;
+        }
+        if (envSel) {
+          const envsList = state.meta.environments || [];
+          envSel.innerHTML = ['<option value="default">default</option>'].concat(envsList.map(n => '<option value="' + escapeHtml(n) + '">' + escapeHtml(n) + '</option>')).join('');
+          if (state.selectedEnv !== 'default' && !envsList.includes(state.selectedEnv)) {
+            state.selectedEnv = 'default';
+          }
+          envSel.value = state.selectedEnv;
+        }
+        if (state.selectedApp) await loadActions(state.selectedApp);
+        updateEnvBasePill();
+        render();
+      };
+      const saveRawCfgBtn = document.getElementById('btn-cfg-save-raw');
+      if (saveRawCfgBtn && cfgRawTa) {
+        saveRawCfgBtn.onclick = async () => {
+          clearError();
+          try {
+            await api('/api/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rawConfig: cfgRawTa.value }) });
+            await reloadAfterCfg();
+            showToast('Saved & hot-reloaded qakit.config.ts');
+          } catch (e) { showError(e.message); }
+        };
+      }
+      const addAppBtn = document.getElementById('btn-cfg-add-app');
+      if (addAppBtn) {
+        addAppBtn.onclick = async () => {
+          const id = await openPromptDialog('Add Target App', 'Enter App ID (letters, numbers, -, _):', 'api', 'billing');
+          if (!id) return;
+          const baseUrl = await openPromptDialog('App Base URL', 'Enter Base URL for "' + id.trim() + '":', 'http://127.0.0.1:3000', 'https://example.com');
+          if (!baseUrl) return;
+          try {
+            await api('/api/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ patch: { upsertApp: { id: id.trim(), baseUrl: baseUrl.trim() } } }) });
+            await reloadAfterCfg();
+            showToast('Added app ' + id.trim());
+          } catch (e) { showError(e.message); }
+        };
+      }
+      root.querySelectorAll('[data-cfg-edit-app]').forEach(btn => {
+        btn.onclick = async () => {
+          const id = btn.getAttribute('data-cfg-edit-app');
+          const curUrl = btn.getAttribute('data-cfg-edit-url') || '';
+          const nextUrl = await openPromptDialog('Edit App Base URL', 'Update Base URL for "' + id + '":', curUrl, curUrl);
+          if (!nextUrl) return;
+          try {
+            await api('/api/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ patch: { upsertApp: { id, baseUrl: nextUrl.trim() } } }) });
+            await reloadAfterCfg();
+            showToast('Updated ' + id);
+          } catch (e) { showError(e.message); }
+        };
+      });
+      root.querySelectorAll('[data-cfg-del-app]').forEach(btn => {
+        btn.onclick = async () => {
+          const id = btn.getAttribute('data-cfg-del-app');
+          if (!(await openConfirmDialog('Remove App', 'Remove "' + id + '" from qakit.config.ts?', 'Remove', true))) return;
+          try {
+            await api('/api/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ patch: { removeApp: id } }) });
+            await reloadAfterCfg();
+            showToast('Removed app ' + id);
+          } catch (e) { showError(e.message); }
+        };
+      });
+      const addEnvBtn = document.getElementById('btn-cfg-add-env');
+      if (addEnvBtn) {
+        addEnvBtn.onclick = async () => {
+          const name = await openPromptDialog('Add / Edit Environment', 'Environment name (e.g. staging, prod):', 'staging', 'staging');
+          if (!name) return;
+          const appId = state.selectedApp || c.apps[0]?.id || 'web';
+          const url = await openPromptDialog('Environment Base URL', 'Base URL for app "' + appId + '" in "' + name.trim() + '":', 'https://staging.example.com', 'https://staging.example.com');
+          if (!url) return;
+          try {
+            await api('/api/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ patch: { upsertEnv: { name: name.trim(), apps: { [appId]: { baseUrl: url.trim() } } } } }) });
+            await reloadAfterCfg();
+            showToast('Saved environment ' + name.trim());
+          } catch (e) { showError(e.message); }
+        };
+      }
+      root.querySelectorAll('[data-cfg-del-env]').forEach(btn => {
+        btn.onclick = async () => {
+          const name = btn.getAttribute('data-cfg-del-env');
+          if (!(await openConfirmDialog('Remove Environment', 'Remove "' + name + '" from qakit.config.ts?', 'Remove', true))) return;
+          try {
+            await api('/api/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ patch: { removeEnv: name } }) });
+            await reloadAfterCfg();
+            showToast('Removed environment ' + name);
+          } catch (e) { showError(e.message); }
+        };
+      });
+
+      document.getElementById('env-file-sel').onchange = async (e) => {
+        if (!(await confirmDiscardDirty())) { e.target.value = state.envFile; return; }
+        await loadEnvFile(e.target.value);
+        state.envDirty = false;
+        render();
+      };
+      document.getElementById('btn-env-add').onclick = () => { state.envEntries.push({ key: '', value: '', isSecret: false }); state.envDirty = true; render(); };
       document.getElementById('btn-env-save').onclick = async () => {
         clearError();
         try {
           await api('/api/env', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ file: state.envFile, entries: state.envEntries }) });
+          state.envDirty = false;
           await loadEnvKeys();
           showToast('Saved ' + state.envFile);
         } catch (e) { showError(e.message); }
@@ -1801,16 +2997,17 @@ export function renderStudioClientScript(): string {
           const i = Number(inp.getAttribute('data-ek'));
           state.envEntries[i].key = e.target.value;
           state.envEntries[i].isSecret = /(pass(word)?|secret|token|key|auth|cookie|credential)/i.test(e.target.value);
+          state.envDirty = true;
         };
       });
       root.querySelectorAll('[data-ev]').forEach(inp => {
-        inp.oninput = (e) => { state.envEntries[Number(inp.getAttribute('data-ev'))].value = e.target.value; };
+        inp.oninput = (e) => { state.envEntries[Number(inp.getAttribute('data-ev'))].value = e.target.value; state.envDirty = true; };
       });
       root.querySelectorAll('[data-erev]').forEach(btn => {
         btn.onclick = () => { const i = Number(btn.getAttribute('data-erev')); state.envReveal[i] = !state.envReveal[i]; render(); };
       });
       root.querySelectorAll('[data-edel]').forEach(btn => {
-        btn.onclick = () => { state.envEntries.splice(Number(btn.getAttribute('data-edel')), 1); state.envReveal = {}; render(); };
+        btn.onclick = () => { state.envEntries.splice(Number(btn.getAttribute('data-edel')), 1); state.envReveal = {}; state.envDirty = true; render(); };
       });
       root.querySelectorAll('[data-copy]').forEach(el => {
         el.onclick = () => { navigator.clipboard?.writeText(el.getAttribute('data-copy')); showToast('Copied ' + el.getAttribute('data-copy')); };
@@ -1847,6 +3044,19 @@ export function renderStudioClientScript(): string {
     }
 
     // --- Tab 7: Recording (Playwright Codegen + Smart $data Extraction) ---
+    function renderRecStepCardsHtml() {
+      return state.recSteps.map((s, i) =>
+        '<div class="log-entry pass" style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
+          '<span style="overflow:hidden;text-overflow:ellipsis">#' + (i + 1) + ' <strong>' + escapeHtml(s.action) + '</strong> ' + escapeHtml(JSON.stringify(s.with)) + '</span>' +
+          '<span style="display:flex;gap:3px;flex-shrink:0">' +
+            '<button type="button" class="icon-btn" data-rec-up="' + i + '" title="Move up">↑</button>' +
+            '<button type="button" class="icon-btn" data-rec-down="' + i + '" title="Move down">↓</button>' +
+            '<button type="button" class="danger icon-btn" data-rec-del="' + i + '" title="Delete step">×</button>' +
+          '</span>' +
+        '</div>'
+      ).join('');
+    }
+
     function startRecPolling() {
       stopRecPolling();
       state.recTimer = setInterval(async () => {
@@ -1857,8 +3067,18 @@ export function renderStudioClientScript(): string {
           state.recSteps = snap.steps || [];
           state.recRawCode = snap.rawCode || '';
           if (snap.error) showError(snap.error);
-          if (!snap.recording) stopRecPolling();
-          render();
+          if (!snap.recording) {
+            stopRecPolling();
+            render();
+            return;
+          }
+          // Update only live containers so #rec-url focus & scroll stay intact
+          const box = document.getElementById('rec-steps-box');
+          const rawEl = document.getElementById('rec-raw-pre');
+          const cntEl = document.getElementById('rec-steps-count');
+          if (box) box.innerHTML = renderRecStepCardsHtml() || '<p style="font-size:12px;color:var(--muted)">Waiting for interactions...</p>';
+          if (rawEl) rawEl.textContent = state.recRawCode || '// Waiting for Playwright Codegen...';
+          if (cntEl) cntEl.textContent = String(state.recSteps.length);
         } catch {}
       }, 1500);
     }
@@ -1868,9 +3088,7 @@ export function renderStudioClientScript(): string {
     }
 
     function renderRecordingTab(root) {
-      const stepCards = state.recSteps.map((s, i) =>
-        '<div class="log-entry pass">#' + (i + 1) + ' ' + escapeHtml(s.action) + ' ' + escapeHtml(JSON.stringify(s.with)) + '</div>'
-      ).join('');
+      const stepCards = renderRecStepCardsHtml();
 
       root.innerHTML = '<div class="scroll">' +
         '<h2 style="margin:0 0 12px;font-size:18px">Playwright Native Recorder (Codegen → YAML)</h2>' +
@@ -1886,6 +3104,7 @@ export function renderStudioClientScript(): string {
               '<option value="webkit"' + (state.recBrowser === 'webkit' ? ' selected' : '') + '>WebKit</option>' +
             '</select>' +
             '<button id="btn-rec-toggle" class="' + (state.recording ? 'recording' : 'primary') + '">' + (state.recording ? 'Stop Playwright Codegen' : 'Launch Playwright Codegen') + '</button>' +
+            '<button id="btn-rec-append"' + (state.recSteps.length === 0 || !state.tcAsset ? ' disabled' : '') + ' title="Append steps to currently open Test Case">Append to Open Test</button>' +
             '<button id="btn-rec-save"' + (state.recSteps.length === 0 ? ' disabled' : '') + '>Save as YAML Asset</button>' +
           '</div>' +
           '<label style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;color:var(--muted)">' +
@@ -1893,10 +3112,20 @@ export function renderStudioClientScript(): string {
           '</label>' +
         '</div>' +
         '<div class="field-grid">' +
-          '<div class="card"><strong>Transpiled YAML Steps (' + escapeHtml(state.recSteps.length) + ')</strong><div style="margin-top:10px">' + (stepCards || '<p style="font-size:12px;color:var(--muted)">Launch Playwright Codegen and interact with your app.</p>') + '</div></div>' +
-          '<div class="card"><strong>Playwright Codegen Output</strong><pre class="code-area" style="min-height:240px;white-space:pre-wrap;margin-top:10px">' + escapeHtml(state.recRawCode || '// Waiting for Playwright Codegen...') + '</pre></div>' +
+          '<div class="card"><strong>Transpiled YAML Steps (<span id="rec-steps-count">' + escapeHtml(state.recSteps.length) + '</span>)</strong><div id="rec-steps-box" style="margin-top:10px">' + (stepCards || '<p style="font-size:12px;color:var(--muted)">Launch Playwright Codegen and interact with your app.</p>') + '</div></div>' +
+          '<div class="card"><strong>Playwright Codegen Output</strong><pre id="rec-raw-pre" class="code-area" style="min-height:240px;white-space:pre-wrap;margin-top:10px">' + escapeHtml(state.recRawCode || '// Waiting for Playwright Codegen...') + '</pre></div>' +
         '</div>' +
       '</div>';
+
+      root.querySelectorAll('[data-rec-del]').forEach(btn => {
+        btn.onclick = () => { state.recSteps.splice(Number(btn.getAttribute('data-rec-del')), 1); render(); };
+      });
+      root.querySelectorAll('[data-rec-up]').forEach(btn => {
+        btn.onclick = () => { const i = Number(btn.getAttribute('data-rec-up')); if (i > 0) { [state.recSteps[i-1], state.recSteps[i]] = [state.recSteps[i], state.recSteps[i-1]]; render(); } };
+      });
+      root.querySelectorAll('[data-rec-down]').forEach(btn => {
+        btn.onclick = () => { const i = Number(btn.getAttribute('data-rec-down')); if (i < state.recSteps.length - 1) { [state.recSteps[i+1], state.recSteps[i]] = [state.recSteps[i], state.recSteps[i+1]]; render(); } };
+      });
 
       document.getElementById('rec-url').oninput = (e) => { state.recUrl = e.target.value; };
       document.getElementById('rec-browser').onchange = (e) => { state.recBrowser = e.target.value; };
@@ -1917,9 +3146,26 @@ export function renderStudioClientScript(): string {
         } catch (e) { showError(e.message); }
       };
 
+      const appendBtn = document.getElementById('btn-rec-append');
+      if (appendBtn) {
+        appendBtn.onclick = async () => {
+          const ac = getActiveCase();
+          if (!ac) return;
+          getCasePhaseList(ac, 'steps').push(...JSON.parse(JSON.stringify(state.recSteps)));
+          state.tcDirty = true;
+          showToast('Appended ' + state.recSteps.length + ' step(s) to ' + state.tcPath);
+          await switchTab('testcase');
+        };
+      }
+
       document.getElementById('btn-rec-save').onclick = async () => {
         const rel = await openPromptDialog('Save Recorded YAML', 'Save recorded steps as a YAML test asset:', 'tests/recorded-flow.yaml', 'tests/recorded-flow.yaml');
         if (!rel) return;
+        const cleanRel = rel.trim();
+        if (state.files.tests.includes(cleanRel)) {
+          const ok = await openConfirmDialog('Overwrite Existing File', '"' + cleanRel + '" already exists. Overwrite it?', 'Overwrite', true);
+          if (!ok) return;
+        }
         try {
           let stepsToSave = JSON.parse(JSON.stringify(state.recSteps));
           let dataField;
@@ -1928,24 +3174,28 @@ export function renderStudioClientScript(): string {
             let idx = 1;
             stepsToSave = stepsToSave.map(s => {
               if (s.action === 'ui.fill' && typeof s.with?.value === 'string' && s.with.value.length > 0) {
-                const key = 'input' + idx++;
+                const rawHint = (s.with.selector?.name || s.with.selector?.value || (typeof s.with.selector === 'string' ? s.with.selector : '') || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+                let key = rawHint || ('input' + idx);
+                if (Object.hasOwn(extracted, key)) key = key + '_' + idx;
+                idx++;
                 extracted[key] = s.with.value;
                 return { ...s, with: { ...s.with, value: '$data.recorded.' + key } };
               }
               return s;
             });
             if (Object.keys(extracted).length > 0) {
-              const baseName = rel.replaceAll('\\\\', '/').split('/').pop().replace(/\\.ya?ml$/i, '');
+              const parts = cleanRel.replaceAll('\\\\', '/').split('/');
+              const baseName = parts.pop().replace(/\\.ya?ml$/i, '');
               const dataRel = 'data/' + baseName + '.data.ts';
               await api('/api/data', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: dataRel, dataObject: { recorded: extracted } }) });
-              dataField = computeRelativePath(rel, dataRel);
+              dataField = computeRelativePath(cleanRel, dataRel);
             }
           }
           await api('/api/test', {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
-              path: rel,
+              path: cleanRel,
               asset: {
                 name: 'Recorded ' + state.selectedApp + ' Asset',
                 app: state.selectedApp,
@@ -1955,8 +3205,9 @@ export function renderStudioClientScript(): string {
               },
             }),
           });
-          showToast('Saved ' + rel);
-          await openTestCase(rel);
+          showToast('Saved ' + cleanRel);
+          await refreshFiles();
+          await openTestCase(cleanRel);
           await switchTab('testcase');
         } catch (e) { showError(e.message); }
       };
@@ -1993,7 +3244,7 @@ export function renderStudioClientScript(): string {
         .filter(tc => tc.artifacts?.tracePath)
         .map(tc => ({
           name: tc.name,
-          rel: tc.artifacts.tracePath.replace(state.meta.workspaceRoot, '').replace(/^[\\\\/]+/, ''),
+          rel: toRelativeArtifactPath(tc.artifacts.tracePath),
         }));
 
       const subBar = '<div class="trace-frame-bar">' +
@@ -2004,7 +3255,9 @@ export function renderStudioClientScript(): string {
         '</div>' +
         (selected
           ? '<div style="display:flex;gap:6px;align-items:center">' +
-              '<a href="/api/reports/html?id=' + encodeURIComponent(selected.id) + '" class="chip chip-btn" style="text-decoration:none;padding:5px 9px;font-size:12px;color:var(--text)">Export Offline HTML</a>' +
+              '<a href="/api/reports/html?id=' + encodeURIComponent(selected.id) + '" class="chip chip-btn" style="text-decoration:none;padding:5px 9px;font-size:12px;color:var(--text)">Export HTML</a>' +
+              '<a href="/api/reports/json?id=' + encodeURIComponent(selected.id) + '" class="chip chip-btn" style="text-decoration:none;padding:5px 9px;font-size:12px;color:var(--text)">JSON</a>' +
+              '<a href="/api/reports/junit?id=' + encodeURIComponent(selected.id) + '" class="chip chip-btn" style="text-decoration:none;padding:5px 9px;font-size:12px;color:var(--text)">JUnit</a>' +
               '<a href="/api/reports/sarif?id=' + encodeURIComponent(selected.id) + '" class="chip chip-btn" style="text-decoration:none;padding:5px 9px;font-size:12px;color:var(--text)">Export SARIF</a>' +
               (state.reportSubTab === 'allure' ? '<a href="' + escapeHtml(state.allureReportUrl || '/allure-report/index.html') + '" target="_blank" rel="noopener" class="chip chip-btn" style="text-decoration:none;padding:5px 9px;font-size:12px;color:var(--text)">Open Allure Full Tab</a>' : '') +
             '</div>'
@@ -2036,7 +3289,7 @@ export function renderStudioClientScript(): string {
       if (state.reportSubTab === 'trace' && (state.activeTracePath || availableTraces[0])) {
         const currentTrace = state.activeTracePath || availableTraces[0].rel;
         state.activeTracePath = currentTrace;
-        const traceApiUrl = '/api/trace-file?path=' + encodeURIComponent(currentTrace);
+        const traceApiUrl = window.location.origin + '/api/trace-file?path=' + encodeURIComponent(currentTrace);
         const iframeSrc = '/trace-viewer/index.html?trace=' + encodeURIComponent(traceApiUrl);
         const traceSelect = '<select id="sel-trace-pick">' +
           availableTraces.map(t => '<option value="' + escapeHtml(t.rel) + '"' + (t.rel === currentTrace ? ' selected' : '') + '>' + escapeHtml(t.name) + '</option>').join('') +
@@ -2086,8 +3339,14 @@ export function renderStudioClientScript(): string {
       }
 
       if (selected) {
-        const totalCases = selected.passedCount + selected.failedCount;
-        const passRate = totalCases > 0 ? Math.round((selected.passedCount / totalCases) * 100) : 0;
+        const passedNum = Number.isFinite(Number(selected.passedCount))
+          ? Number(selected.passedCount)
+          : (selected.status === 'passed' ? 1 : 0);
+        const failedNum = Number.isFinite(Number(selected.failedCount))
+          ? Number(selected.failedCount)
+          : (selected.status === 'failed' ? 1 : 0);
+        const totalCases = passedNum + failedNum;
+        const passRate = totalCases > 0 ? Math.round((passedNum / totalCases) * 100) : 0;
         const circ = 2 * Math.PI * 52;
         const passDash = (passRate / 100) * circ;
         const recentTrend = state.reports.slice(0, 12).reverse();
@@ -2099,7 +3358,9 @@ export function renderStudioClientScript(): string {
             '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
               '<button id="btn-copy-md-summary" type="button" class="icon-btn">Copy Markdown Summary</button>' +
               '<button id="btn-open-allure" class="primary icon-btn">Open Official Allure Report</button>' +
-              '<a href="/api/reports/html?id=' + encodeURIComponent(selected.id) + '" class="chip chip-btn" style="text-decoration:none;padding:5px 9px;font-size:12px;color:var(--text)">Export Offline HTML</a>' +
+              '<a href="/api/reports/html?id=' + encodeURIComponent(selected.id) + '" class="chip chip-btn" style="text-decoration:none;padding:5px 9px;font-size:12px;color:var(--text)">Export HTML</a>' +
+              '<a href="/api/reports/json?id=' + encodeURIComponent(selected.id) + '" class="chip chip-btn" style="text-decoration:none;padding:5px 9px;font-size:12px;color:var(--text)">JSON</a>' +
+              '<a href="/api/reports/junit?id=' + encodeURIComponent(selected.id) + '" class="chip chip-btn" style="text-decoration:none;padding:5px 9px;font-size:12px;color:var(--text)">JUnit</a>' +
             '</div>' +
           '</div>' +
           '<div class="allure-dash">' +
@@ -2114,8 +3375,8 @@ export function renderStudioClientScript(): string {
             '<div>' +
               '<div class="kpi-grid" style="margin-bottom:8px">' +
                 '<div class="card" style="margin:0;padding:10px"><div class="kpi-label">Total</div><div class="kpi-value" style="font-size:20px">' + escapeHtml(totalCases) + '</div></div>' +
-                '<div class="card" style="margin:0;padding:10px"><div class="kpi-label">Passed</div><div class="kpi-value" style="font-size:20px;color:var(--pass)">' + escapeHtml(selected.passedCount) + '</div></div>' +
-                '<div class="card" style="margin:0;padding:10px"><div class="kpi-label">Failed</div><div class="kpi-value" style="font-size:20px;color:' + (selected.failedCount > 0 ? 'var(--fail)' : 'var(--muted)') + '">' + escapeHtml(selected.failedCount) + '</div></div>' +
+                '<div class="card" style="margin:0;padding:10px"><div class="kpi-label">Passed</div><div class="kpi-value" style="font-size:20px;color:var(--pass)">' + escapeHtml(passedNum) + '</div></div>' +
+                '<div class="card" style="margin:0;padding:10px"><div class="kpi-label">Failed</div><div class="kpi-value" style="font-size:20px;color:' + (failedNum > 0 ? 'var(--fail)' : 'var(--muted)') + '">' + escapeHtml(failedNum) + '</div></div>' +
                 '<div class="card" style="margin:0;padding:10px"><div class="kpi-label">Duration</div><div class="kpi-value" style="font-size:20px">' + escapeHtml(selected.durationMs) + 'ms</div></div>' +
               '</div>' +
               '<div style="font-size:11px;color:var(--muted)">Recent Runs Trend (' + recentTrend.length + ' runs)</div>' +
@@ -2136,18 +3397,32 @@ export function renderStudioClientScript(): string {
           const isOpen = state.expandedSteps[key] !== undefined ? state.expandedSteps[key] : (s.status === 'failed');
           const hasInput = s.input && Object.keys(s.input).length > 0;
           const hasOutput = s.output !== undefined;
-          const stepShotRel = s.screenshotPath ? s.screenshotPath.replace(state.meta.workspaceRoot, '').replace(/^[\\\\/]+/, '') : '';
+          const stepShotRel = s.screenshotPath ? toRelativeArtifactPath(s.screenshotPath) : '';
 
           let reportHtml = '';
           if (s.report) {
             const mPills = s.report.metrics
               ? '<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">' +
-                  Object.entries(s.report.metrics).map(([k, v]) => '<span class="chip app num">' + escapeHtml(k) + ': ' + escapeHtml(String(v)) + '</span>').join('') +
+                  Object.entries(s.report.metrics).map(([k, v]) => {
+                    const isSlaFail = /fail|breach|violation/i.test(k) && Number(v) > 0;
+                    const isSlaOk = /pass|score/i.test(k) && Number(v) >= 80;
+                    return '<span class="chip ' + (isSlaFail ? 'fail' : (isSlaOk ? 'pass' : 'app')) + ' num">' + escapeHtml(k) + ': ' + escapeHtml(String(v)) + '</span>';
+                  }).join('') +
                 '</div>'
               : '';
-            const fRows = (s.report.findings && s.report.findings.length > 0)
-              ? '<table style="margin-top:6px"><thead><tr><th>Severity</th><th>Rule</th><th>Title</th><th>Target</th></tr></thead><tbody>' +
-                  s.report.findings.map(f => '<tr><td><span class="chip ' + (f.severity === 'critical' || f.severity === 'high' ? 'fail' : 'warn') + '">' + escapeHtml(f.severity.toUpperCase()) + '</span></td><td style="font-family:var(--mono)">' + escapeHtml(f.ruleId) + '</td><td>' + escapeHtml(f.title) + '</td><td style="font-family:var(--mono)">' + escapeHtml(f.target) + '</td></tr>').join('') +
+            const allFindings = s.report.findings || [];
+            const filteredFindings = allFindings.filter(f =>
+              state.secSeverityFilter === 'all' ||
+              (state.secSeverityFilter === 'high' && (f.severity === 'critical' || f.severity === 'high')) ||
+              (state.secSeverityFilter === 'low' && (f.severity === 'medium' || f.severity === 'low' || f.severity === 'info'))
+            );
+            const fRows = allFindings.length > 0
+              ? '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:6px 0"><span style="font-size:11px;color:var(--muted)">Findings (' + filteredFindings.length + '/' + allFindings.length + '):</span>' +
+                  '<button type="button" class="chip chip-btn ' + (state.secSeverityFilter === 'all' ? 'app' : '') + '" data-sec-sev="all">All</button>' +
+                  '<button type="button" class="chip chip-btn ' + (state.secSeverityFilter === 'high' ? 'fail' : '') + '" data-sec-sev="high">Critical/High</button>' +
+                  '<button type="button" class="chip chip-btn ' + (state.secSeverityFilter === 'low' ? 'warn' : '') + '" data-sec-sev="low">Medium/Low</button></div>' +
+                '<table style="margin-top:6px"><thead><tr><th>Severity</th><th>Rule</th><th>Title</th><th>Target</th><th>Remediation</th></tr></thead><tbody>' +
+                  filteredFindings.map(f => '<tr><td><span class="chip ' + (f.severity === 'critical' || f.severity === 'high' ? 'fail' : 'warn') + '">' + escapeHtml(f.severity.toUpperCase()) + '</span></td><td style="font-family:var(--mono)">' + escapeHtml(f.ruleId) + '</td><td>' + escapeHtml(f.title) + '</td><td style="font-family:var(--mono)">' + escapeHtml(f.target) + '</td><td style="font-size:11px;color:var(--muted)">' + escapeHtml(f.remediation || f.description || '—') + '</td></tr>').join('') +
                 '</tbody></table>'
               : '';
             reportHtml = '<div style="margin-bottom:8px;padding:8px;border:1px solid var(--border);border-radius:6px"><div style="font-weight:600;font-size:12px">' + escapeHtml(s.report.kind.toUpperCase()) + ' — ' + escapeHtml(s.report.summary) + '</div>' + mPills + fRows + '</div>';
@@ -2158,7 +3433,7 @@ export function renderStudioClientScript(): string {
             evidenceHtml = '<div class="evidence-drawer">' +
               reportHtml +
               (hasInput ? '<div style="color:var(--muted)">Input Parameters (redacted):</div><pre class="evidence-pre">' + escapeHtml(JSON.stringify(s.input, null, 2)) + '</pre>' : '') +
-              (hasOutput ? '<div style="color:var(--muted);margin-top:6px">Output / Evidence:</div><pre class="evidence-pre">' + escapeHtml(JSON.stringify(s.output, null, 2)) + '</pre>' : '') +
+              (hasOutput ? '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><span style="color:var(--muted)">Output / Evidence:</span><button type="button" class="icon-btn" data-copy-step-out="' + escapeHtml(JSON.stringify(s.output)) + '">Copy Output JSON</button></div><pre class="evidence-pre">' + escapeHtml(JSON.stringify(s.output, null, 2)) + '</pre>' : '') +
               (stepShotRel ? '<div style="color:var(--muted);margin-top:6px">Step Screenshot:</div><a href="/api/artifact?path=' + encodeURIComponent(stepShotRel) + '" target="_blank" rel="noopener"><img src="/api/artifact?path=' + encodeURIComponent(stepShotRel) + '" width="480" height="270" loading="lazy" style="max-width:100%;height:auto;max-height:260px;border-radius:6px;border:1px solid var(--border);margin-top:4px" alt="Step screenshot" /></a>' : '') +
               (s.error ? '<div style="color:var(--fail);margin-top:6px">Error' + (s.errorCode ? ' [' + escapeHtml(s.errorCode) + ']' : '') + ':</div><pre class="evidence-pre" style="border-color:var(--fail);color:var(--fail)">' + escapeHtml(s.error) + '</pre>' : '') +
               (!reportHtml && !hasInput && !hasOutput && !stepShotRel && !s.error ? '<div style="color:var(--muted)">No additional step payload.</div>' : '') +
@@ -2176,7 +3451,41 @@ export function renderStudioClientScript(): string {
           '</div>';
         }).join('');
 
-        detailHtml += tests.map((tc, tcIdx) => {
+        const compareCandidates = state.reports.filter(r => r.id !== selected.id);
+        const cmpRep = state.compareReportId ? state.reports.find(r => r.id === state.compareReportId) : null;
+        let cmpBanner = '';
+        if (cmpRep) {
+          const cmpTests = cmpRep.kind === 'suite' ? (cmpRep.result.results || []) : [cmpRep.result];
+          const prevMap = new Map(cmpTests.map(t => [t.name, t]));
+          const newlyFailed = tests.filter(t => t.status === 'failed' && prevMap.get(t.name)?.status === 'passed').map(t => t.name);
+          const newlyPassed = tests.filter(t => t.status === 'passed' && prevMap.get(t.name)?.status === 'failed').map(t => t.name);
+          const durDelta = selected.durationMs - cmpRep.durationMs;
+          cmpBanner = '<div class="card" style="padding:10px 12px;margin-bottom:10px">' +
+            '<strong>Run Comparison vs ' + escapeHtml(cmpRep.name) + ' (' + escapeHtml(new Date(cmpRep.timestamp).toLocaleTimeString()) + ')</strong>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">' +
+              '<span class="chip ' + (newlyFailed.length ? 'fail' : 'pass') + '">Regressions: ' + newlyFailed.length + (newlyFailed.length ? ' (' + escapeHtml(newlyFailed.join(', ')) + ')' : '') + '</span>' +
+              '<span class="chip pass">Fixed: ' + newlyPassed.length + '</span>' +
+              '<span class="chip num">Duration delta: ' + (durDelta >= 0 ? '+' : '') + durDelta + 'ms</span>' +
+            '</div></div>';
+        }
+
+        const repControlsBar = '<div class="card" style="padding:10px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+          '<input id="rep-case-filter" style="flex:1;min-width:160px;padding:5px 8px;font-size:12px" placeholder="Filter test cases..." value="' + escapeHtml(state.reportCaseFilter) + '" />' +
+          '<label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer"><input id="rep-failed-only" type="checkbox"' + (state.reportFailedOnly ? ' checked' : '') + ' /> Failed only</label>' +
+          '<button id="btn-rep-expand-all" type="button" class="icon-btn">Expand All</button>' +
+          '<button id="btn-rep-collapse-all" type="button" class="icon-btn">Collapse All</button>' +
+          (compareCandidates.length ? '<select id="rep-compare-sel" style="max-width:220px"><option value="">Compare with run...</option>' + compareCandidates.map(c => '<option value="' + escapeHtml(c.id) + '"' + (state.compareReportId === c.id ? ' selected' : '') + '>' + escapeHtml(c.name + ' (' + new Date(c.timestamp).toLocaleTimeString() + ')') + '</option>').join('') + '</select>' : '') +
+        '</div>';
+
+        const visibleTests = tests
+          .map((tc, tcIdx) => ({ tc, tcIdx }))
+          .filter(({ tc }) => {
+            if (state.reportFailedOnly && tc.status !== 'failed') return false;
+            if (state.reportCaseFilter && !String(tc.name || '').toLowerCase().includes(state.reportCaseFilter.toLowerCase())) return false;
+            return true;
+          });
+
+        detailHtml += cmpBanner + repControlsBar + visibleTests.map(({ tc, tcIdx }) => {
           const allSteps = [...(tc.beforeSteps || []), ...(tc.steps || []), ...(tc.afterSteps || [])];
           const maxMs = allSteps.reduce((m, s) => Math.max(m, s.durationMs || 0), 1);
           const beforeHtml = renderStepTimeline(tcIdx, tc.beforeSteps, 'BEFORE ', maxMs);
@@ -2184,7 +3493,7 @@ export function renderStudioClientScript(): string {
           const afterHtml = renderStepTimeline(tcIdx, tc.afterSteps, 'AFTER ', maxMs);
           let artHtml = '';
           if (tc.artifacts?.tracePath) {
-            const relTrace = tc.artifacts.tracePath.replace(state.meta.workspaceRoot, '').replace(/^[\\\\/]+/, '');
+            const relTrace = toRelativeArtifactPath(tc.artifacts.tracePath);
             artHtml += '<div class="log-entry" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
               '<span>Playwright Trace Evidence: <strong style="font-family:var(--mono)">' + escapeHtml(relTrace) + '</strong></span>' +
               '<div style="display:flex;gap:6px">' +
@@ -2194,7 +3503,7 @@ export function renderStudioClientScript(): string {
             '</div>';
           }
           if (tc.artifacts?.screenshotPath) {
-            const rel = tc.artifacts.screenshotPath.replace(state.meta.workspaceRoot, '').replace(/^[\\\\/]+/, '');
+            const rel = toRelativeArtifactPath(tc.artifacts.screenshotPath);
             artHtml += '<div style="margin-top:8px"><div style="font-size:11px;color:var(--muted);margin-bottom:4px">Failure Screenshot Evidence:</div>' +
               '<a href="/api/artifact?path=' + encodeURIComponent(rel) + '" target="_blank" rel="noopener"><img src="/api/artifact?path=' + encodeURIComponent(rel) + '" width="480" height="270" loading="lazy" style="max-width:100%;height:auto;border-radius:6px;border:1px solid var(--border)" alt="Failure screenshot" /></a></div>';
           }
@@ -2208,7 +3517,7 @@ export function renderStudioClientScript(): string {
           '</div>';
         }).join('');
       } else if (!detailHtml) {
-        detailHtml = '<p style="color:var(--muted)">No run reports yet. Run a test or suite to see the Official Allure 3 Report, step evidence, and Playwright Trace Viewer.</p>';
+        detailHtml = '<div class="empty-state"><h3>No Run Reports Yet</h3><p>Run any YAML test or JSON suite to inspect Official Allure 3 Reports, step evidence, and Playwright Trace Viewer.</p><button id="btn-empty-go-tc" type="button" class="primary">Go to Test Cases</button></div>';
       }
 
       root.innerHTML = '<div class="trace-frame-wrap">' + subBar +
@@ -2304,6 +3613,50 @@ export function renderStudioClientScript(): string {
           copyToClipboard(lines.join('\\n'), 'Copied Markdown summary to clipboard');
         };
       }
+      const repCaseFilterEl = document.getElementById('rep-case-filter');
+      if (repCaseFilterEl) {
+        repCaseFilterEl.oninput = (e) => {
+          state.reportCaseFilter = e.target.value;
+          const pos = e.target.selectionStart;
+          render();
+          const nf = document.getElementById('rep-case-filter');
+          if (nf) { nf.focus(); nf.setSelectionRange(pos, pos); }
+        };
+      }
+      const repFailOnlyEl = document.getElementById('rep-failed-only');
+      if (repFailOnlyEl) repFailOnlyEl.onchange = (e) => { state.reportFailedOnly = e.target.checked; render(); };
+      const cmpSel = document.getElementById('rep-compare-sel');
+      if (cmpSel) cmpSel.onchange = (e) => { state.compareReportId = e.target.value; render(); };
+      const expAllBtn = document.getElementById('btn-rep-expand-all');
+      if (expAllBtn && selected) {
+        expAllBtn.onclick = () => {
+          tests.forEach((tc, tcIdx) => {
+            for (const [ph, arr] of [['BEFORE ', tc.beforeSteps], ['', tc.steps], ['AFTER ', tc.afterSteps]]) {
+              (arr || []).forEach(s => { state.expandedSteps[selected.id + ':' + tcIdx + ':' + ph + ':' + s.index] = true; });
+            }
+          });
+          render();
+        };
+      }
+      const colAllBtn = document.getElementById('btn-rep-collapse-all');
+      if (colAllBtn && selected) {
+        colAllBtn.onclick = () => {
+          tests.forEach((tc, tcIdx) => {
+            for (const [ph, arr] of [['BEFORE ', tc.beforeSteps], ['', tc.steps], ['AFTER ', tc.afterSteps]]) {
+              (arr || []).forEach(s => { state.expandedSteps[selected.id + ':' + tcIdx + ':' + ph + ':' + s.index] = false; });
+            }
+          });
+          render();
+        };
+      }
+      root.querySelectorAll('[data-sec-sev]').forEach(btn => {
+        btn.onclick = (e) => { e.stopPropagation(); state.secSeverityFilter = btn.getAttribute('data-sec-sev') || 'all'; render(); };
+      });
+      root.querySelectorAll('[data-copy-step-out]').forEach(btn => {
+        btn.onclick = (e) => { e.stopPropagation(); copyToClipboard(btn.getAttribute('data-copy-step-out'), 'Copied step output JSON'); };
+      });
+      const emptyGoTc = document.getElementById('btn-empty-go-tc');
+      if (emptyGoTc) emptyGoTc.onclick = () => switchTab('testcase');
       const allureBtn = document.getElementById('btn-open-allure');
       if (allureBtn && selected) {
         allureBtn.onclick = () => loadOfficialAllureReport(selected.id);
@@ -2339,21 +3692,34 @@ export function renderStudioClientScript(): string {
         { label: 'Go to Config & MCP', kind: 'tab', run: () => switchTab('config') },
         { label: 'Switch Theme: Graphite Dark', kind: 'theme', run: () => applyTheme('graphite') },
         { label: 'Switch Theme: Editorial Light', kind: 'theme', run: () => applyTheme('light') },
+        { label: 'Switch Theme: Tokyo Night', kind: 'theme', run: () => applyTheme('tokyo') },
+        { label: 'Switch Theme: Dracula', kind: 'theme', run: () => applyTheme('dracula') },
         ...state.files.tests.map(t => ({ label: 'Open YAML: ' + t, kind: 'yaml', run: async () => { await openTestCase(t); await switchTab('testcase'); } })),
+        ...state.files.suites.map(s => ({ label: 'Open Suite: ' + s, kind: 'suite', run: async () => { await openSuite(s); await switchTab('suite'); } })),
+        ...state.files.dataFiles.map(d => ({ label: 'Open Data: ' + d, kind: 'data', run: async () => { await openDataFile(d); await switchTab('data'); } })),
         ...state.files.suites.map(s => ({ label: 'Run Suite: ' + s, kind: 'run', run: () => runTarget(s) })),
       ];
+      let curCmdList = [];
       const draw = (q) => {
         const ql = (q || '').toLowerCase();
-        const list = commands.filter(c => c.label.toLowerCase().includes(ql));
-        resEl.innerHTML = list.map((c, i) =>
-          '<div class="suggest-item" data-cmdk-idx="' + i + '"><span>' + escapeHtml(c.label) + '</span><span class="chip app">' + escapeHtml(c.kind) + '</span></div>'
+        curCmdList = commands.filter(c => c.label.toLowerCase().includes(ql));
+        if (state.cmdkIdx >= curCmdList.length) state.cmdkIdx = 0;
+        resEl.innerHTML = curCmdList.map((c, i) =>
+          '<div class="suggest-item ' + (i === state.cmdkIdx ? 'active' : '') + '" data-cmdk-idx="' + i + '"><span>' + escapeHtml(c.label) + '</span><span class="chip app">' + escapeHtml(c.kind) + '</span></div>'
         ).join('');
         resEl.querySelectorAll('[data-cmdk-idx]').forEach(el => {
-          el.onclick = () => { backdrop.style.display = 'none'; list[Number(el.getAttribute('data-cmdk-idx'))].run(); };
+          el.onclick = () => { backdrop.style.display = 'none'; curCmdList[Number(el.getAttribute('data-cmdk-idx'))].run(); };
         });
       };
+      state.cmdkIdx = 0;
       inp.value = '';
-      inp.oninput = () => draw(inp.value);
+      inp.oninput = () => { state.cmdkIdx = 0; draw(inp.value); };
+      inp.onkeydown = (e) => {
+        if (curCmdList.length === 0) return;
+        if (e.key === 'ArrowDown') { e.preventDefault(); state.cmdkIdx = (state.cmdkIdx + 1) % curCmdList.length; draw(inp.value); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); state.cmdkIdx = (state.cmdkIdx - 1 + curCmdList.length) % curCmdList.length; draw(inp.value); }
+        else if (e.key === 'Enter') { e.preventDefault(); backdrop.style.display = 'none'; (curCmdList[state.cmdkIdx] || curCmdList[0]).run(); }
+      };
       draw('');
       backdrop.style.display = 'flex';
       inp.focus();
@@ -2364,11 +3730,29 @@ export function renderStudioClientScript(): string {
     document.getElementById('cmdk-backdrop').onclick = (e) => { if (e.target.id === 'cmdk-backdrop') e.target.style.display = 'none'; };
     document.getElementById('tok-close').onclick = () => { document.getElementById('tok-backdrop').style.display = 'none'; };
     document.getElementById('loc-close').onclick = () => { document.getElementById('loc-backdrop').style.display = 'none'; };
+    document.getElementById('loc-val-tok').onclick = () => openTokenModal('input', 0, 'loc-val');
+    document.getElementById('loc-name-tok').onclick = () => openTokenModal('input', 0, 'loc-name');
+    document.getElementById('curl-close').onclick = () => { document.getElementById('curl-backdrop').style.display = 'none'; };
+    document.getElementById('curl-apply').onclick = () => {
+      const errEl = document.getElementById('curl-error');
+      try {
+        const step = parseCurlCommand(document.getElementById('curl-input').value);
+        const ac = getActiveCase();
+        if (!ac) throw new Error('Open a YAML Test Case first.');
+        getCasePhaseList(ac, state.tcAddPhase).push(step);
+        state.tcDirty = true;
+        document.getElementById('curl-backdrop').style.display = 'none';
+        render();
+        showToast('Imported cURL as api.request');
+      } catch (err) {
+        if (errEl) { errEl.textContent = err.message; errEl.style.display = 'block'; }
+      }
+    };
     document.getElementById('loc-engine').onchange = (e) => {
-      const isMob = e.target.value === 'mobile';
+      const eng = e.target.value;
+      const isMob = eng === 'mobile';
       document.getElementById('loc-frame').disabled = isMob;
-      if (isMob) document.getElementById('loc-by').value = 'accessibilityId';
-      else document.getElementById('loc-by').value = 'role';
+      populateLocByOptions(eng);
     };
     document.getElementById('loc-apply').onclick = () => {
       const target = state.activeParamTarget;
@@ -2377,7 +3761,11 @@ export function renderStudioClientScript(): string {
       const by = document.getElementById('loc-by').value;
       const value = document.getElementById('loc-val').value.trim();
       const name = document.getElementById('loc-name').value.trim();
-      const frame = document.getElementById('loc-frame').value.trim();
+      const rawFrame = document.getElementById('loc-frame').value.trim();
+      const exact = document.getElementById('loc-exact').checked;
+      const rawNth = document.getElementById('loc-nth').value.trim();
+      const hasText = document.getElementById('loc-has-text').value.trim();
+      const hasNotText = document.getElementById('loc-has-not-text').value.trim();
       const errEl = document.getElementById('loc-error');
       if (!value) {
         if (errEl) { errEl.textContent = 'Locator value is required.'; errEl.style.display = 'block'; }
@@ -2385,9 +3773,24 @@ export function renderStudioClientScript(): string {
         return;
       }
       if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
-      const desc = { by, value, ...(name ? { name } : {}), ...(engine === 'web' && frame ? { frame } : {}) };
       const activeCase = getActiveCase();
       const list = getCasePhaseList(activeCase, target.phase);
+      const prev = list[target.stepIdx].with?.[target.paramKey];
+      const baseObj = (typeof prev === 'object' && prev !== null) ? { ...prev } : {};
+      for (const k of ['by', 'value', 'name', 'frame', 'exact', 'nth', 'hasText', 'hasNotText']) delete baseObj[k];
+      const frameParts = rawFrame ? rawFrame.split(',').map(s => s.trim()).filter(Boolean) : [];
+      const desc = {
+        ...baseObj,
+        by,
+        value,
+        ...(name ? { name } : {}),
+        ...(engine === 'web' && frameParts.length === 1 ? { frame: frameParts[0] } : {}),
+        ...(engine === 'web' && frameParts.length > 1 ? { frame: frameParts } : {}),
+        ...(exact ? { exact: true } : {}),
+        ...(rawNth !== '' && Number.isFinite(Number(rawNth)) ? { nth: Number(rawNth) } : {}),
+        ...(hasText ? { hasText } : {}),
+        ...(hasNotText ? { hasNotText } : {}),
+      };
       list[target.stepIdx].with = list[target.stepIdx].with || {};
       list[target.stepIdx].with[target.paramKey] = desc;
       state.tcDirty = true;
@@ -2424,13 +3827,29 @@ export function renderStudioClientScript(): string {
           saveTestCase().then(render).catch(err => showError(err.message));
         } else if (state.tab === 'suite' && state.suiteObj) {
           e.preventDefault();
-          saveSuite().catch(err => showError(err.message));
+          saveSuite().then(render).catch(err => showError(err.message));
+        } else if (state.tab === 'data' && state.dataPath) {
+          e.preventDefault();
+          document.getElementById('btn-data-save')?.click();
+        } else if (state.tab === 'config') {
+          e.preventDefault();
+          document.getElementById('btn-env-save')?.click();
+        }
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        if (state.tab === 'testcase' && state.tcAsset && !state.liveRunning) {
+          e.preventDefault();
+          saveTestCase().then(() => runTarget(state.tcPath)).catch(err => showError(err.message));
+        } else if (state.tab === 'suite' && state.suiteObj && !state.liveRunning) {
+          e.preventDefault();
+          document.getElementById('btn-suite-run')?.click();
         }
       }
       if (e.key === 'Escape') {
         document.getElementById('cmdk-backdrop').style.display = 'none';
         document.getElementById('loc-backdrop').style.display = 'none';
         document.getElementById('tok-backdrop').style.display = 'none';
+        document.getElementById('curl-backdrop').style.display = 'none';
         closeRunOpts();
       }
     });
@@ -2444,14 +3863,21 @@ export function renderStudioClientScript(): string {
     });
     document.getElementById('global-app').onchange = async (e) => {
       state.selectedApp = e.target.value;
-      state.recUrl = '/' + state.selectedApp;
+      const appCfg = (state.meta?.apps || []).find(a => a.id === state.selectedApp);
+      state.recUrl = appCfg?.baseUrl || '/';
+      state.dbColumns = [];
+      state.dbResult = null;
+      state.dbActiveTable = '';
+      updateEnvBasePill();
       await loadActions(state.selectedApp);
       if (state.tab === 'database') await loadDbTables();
       render();
     };
     document.getElementById('global-env').onchange = async (e) => {
       state.selectedEnv = e.target.value;
+      updateEnvBasePill();
       await loadEnvKeys();
+      render();
     };
     document.getElementById('global-browser').onchange = (e) => {
       state.browserType = e.target.value;

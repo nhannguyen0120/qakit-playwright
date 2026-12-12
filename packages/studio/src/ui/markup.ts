@@ -33,6 +33,7 @@ export function renderStudioBody(): string {
       <div class="ctrl-group">
         <label class="ctrl-label" for="global-env">Env</label>
         <select id="global-env" aria-label="Environment"><option value="">default</option></select>
+        <span id="env-base-pill" class="chip" style="display:none;font-family:var(--mono);max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="Active baseUrl"></span>
       </div>
 
       <div class="ctrl-group">
@@ -168,6 +169,13 @@ export function renderStudioBody(): string {
         <strong>Unified Locator Builder (Web &amp; Mobile)</strong>
         <button id="loc-close" type="button" class="icon-btn" aria-label="Close">×</button>
       </div>
+      <datalist id="aria-roles">
+        <option value="button"></option><option value="link"></option><option value="textbox"></option>
+        <option value="checkbox"></option><option value="radio"></option><option value="combobox"></option>
+        <option value="heading"></option><option value="listitem"></option><option value="menuitem"></option>
+        <option value="tab"></option><option value="dialog"></option><option value="alert"></option>
+        <option value="row"></option><option value="cell"></option><option value="img"></option>
+      </datalist>
       <div class="field-grid">
         <div class="field"><label for="loc-engine">target engine</label>
           <select id="loc-engine">
@@ -176,28 +184,47 @@ export function renderStudioBody(): string {
           </select>
         </div>
         <div class="field"><label for="loc-by">strategy (by)</label>
-          <select id="loc-by">
-            <option value="role">role (getByRole)</option>
-            <option value="label">label (getByLabel)</option>
-            <option value="placeholder">placeholder (getByPlaceholder)</option>
-            <option value="testId">testId (getByTestId / accessibilityId)</option>
-            <option value="text">text (getByText / label)</option>
-            <option value="css">css (CSS selector)</option>
-            <option value="xpath">xpath (XPath)</option>
-            <option value="accessibilityId">accessibilityId (~ Appium)</option>
-            <option value="id">id (resource-id / accessibility)</option>
-            <option value="className">className (Mobile UI class)</option>
-            <option value="androidUiAutomator">androidUiAutomator (UiSelector)</option>
-            <option value="iosPredicate">iosPredicate (NSPredicate)</option>
-          </select>
+          <select id="loc-by"></select>
         </div>
-        <div class="field"><label for="loc-val">value</label><input id="loc-val" name="loc-val" autocomplete="off" placeholder="button / Email / #submit / login-btn" /></div>
-        <div class="field"><label for="loc-name">name (for role)</label><input id="loc-name" name="loc-name" autocomplete="off" placeholder="Sign In" /></div>
-        <div class="field"><label for="loc-frame">frame (optional iframe)</label><input id="loc-frame" name="loc-frame" autocomplete="off" placeholder="#child-frame" /></div>
+        <div class="field"><label for="loc-val">value</label>
+          <div class="input-with-btn">
+            <input id="loc-val" name="loc-val" list="aria-roles" autocomplete="off" placeholder="button / Email / #submit / login-btn" />
+            <button id="loc-val-tok" type="button" class="icon-btn" title="Insert variable token">{$}</button>
+          </div>
+        </div>
+        <div class="field"><label for="loc-name">name (for role)</label>
+          <div class="input-with-btn">
+            <input id="loc-name" name="loc-name" autocomplete="off" placeholder="Sign In" />
+            <button id="loc-name-tok" type="button" class="icon-btn" title="Insert variable token">{$}</button>
+          </div>
+        </div>
+        <div class="field"><label for="loc-frame">frame (optional iframe, comma-separated)</label><input id="loc-frame" name="loc-frame" autocomplete="off" placeholder="#child-frame" /></div>
+        <div class="field"><label for="loc-nth">nth index (optional)</label><input id="loc-nth" name="loc-nth" type="number" min="0" placeholder="0" /></div>
+        <div class="field"><label for="loc-has-text">hasText filter (optional)</label><input id="loc-has-text" name="loc-has-text" autocomplete="off" placeholder="Contains text..." /></div>
+        <div class="field"><label for="loc-has-not-text">hasNotText filter (optional)</label><input id="loc-has-not-text" name="loc-has-not-text" autocomplete="off" placeholder="Excludes text..." /></div>
       </div>
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-top:8px;cursor:pointer">
+        <input id="loc-exact" type="checkbox" /> Exact text/name match (<code>exact: true</code>)
+      </label>
+      <div id="loc-preserved-note" style="font-size:11px;color:var(--muted);margin-top:6px;display:none"></div>
       <div id="loc-error" role="alert" style="color:var(--fail);font-size:12px;margin-top:8px;display:none"></div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
         <button id="loc-apply" type="button" class="primary">Apply Locator</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Import cURL Modal -->
+  <div class="modal-backdrop" id="curl-backdrop" role="dialog" aria-modal="true" aria-label="Import cURL">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+        <strong>Import cURL as <code>api.request</code> Step</strong>
+        <button id="curl-close" type="button" class="icon-btn" aria-label="Close">×</button>
+      </div>
+      <textarea id="curl-input" style="width:100%;min-height:130px;font-family:var(--mono);font-size:12px" placeholder="curl -X POST https://api.example.com/orders -H 'Authorization: Bearer ...' -H 'Content-Type: application/json' -d '{&quot;item&quot;:&quot;sku-1&quot;}'"></textarea>
+      <div id="curl-error" role="alert" style="color:var(--fail);font-size:12px;margin-top:6px;display:none"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+        <button id="curl-apply" type="button" class="primary">Import Step</button>
       </div>
     </div>
   </div>

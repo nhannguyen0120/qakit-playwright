@@ -34,7 +34,7 @@ export interface StepResult {
   readonly action: string;
   readonly capability?: CapabilityId;
   readonly phase?: "beforeSteps" | "steps" | "afterSteps";
-  readonly status: "passed" | "failed";
+  readonly status: "passed" | "failed" | "skipped";
   readonly startedAt?: number;
   readonly durationMs: number;
   readonly input: Record<string, unknown>;
@@ -57,7 +57,7 @@ export interface TestRunResult {
   readonly workerId: string;
   readonly sessionId: string;
   readonly runId?: string;
-  readonly status: "passed" | "failed";
+  readonly status: "passed" | "failed" | "skipped";
   readonly startedAt?: number;
   readonly durationMs: number;
   readonly beforeSteps?: StepResult[];
@@ -90,6 +90,10 @@ export interface RunTestOptions {
   /** Data-driven row context bound to `$row` / `$rowIndex`. */
   readonly row?: unknown;
   readonly rowIndex?: number;
+  /** Optional step range (0-based) for step-only or run-up-to-step debugging in Studio. */
+  readonly stepRange?: { readonly from?: number; readonly to?: number };
+  /** Optional AbortSignal to cancel an in-flight test run cleanly. */
+  readonly signal?: AbortSignal;
   /** Pre-loaded `$data` module (avoids reloading per data-driven row). */
   readonly preloadedData?: Record<string, unknown>;
 }
@@ -162,8 +166,15 @@ export async function runTestCase(
     options.launchBrowser ??
     (!options.uiAdapter &&
       allDeclaredSteps.some((s) => {
+        if (s.disabled) return false;
         const def = runtime.registry.resolve(testCase.app, s.action);
-        return def.id.startsWith("ui.") || def.scope !== "global";
+        const cap = inferActionCapability(def);
+        return (
+          def.id.startsWith("ui.") ||
+          def.id === "perf.webVitals" ||
+          cap === "ui" ||
+          cap === "domain"
+        );
       }));
 
   let db: DbAdapter | undefined;
@@ -254,6 +265,26 @@ export async function runTestCase(
       let resolvedInput: Record<string, unknown> = {};
 
       let stepCapability: CapabilityId | undefined;
+      if (phase !== "afterSteps" && options.signal?.aborted) {
+        throw new Error("Run cancelled by user.");
+      }
+      const outOfRange =
+        phase === "steps" &&
+        options.stepRange &&
+        ((options.stepRange.from !== undefined && i < options.stepRange.from) ||
+          (options.stepRange.to !== undefined && i > options.stepRange.to));
+      if (step.disabled || outOfRange || (testCase.skip && phase !== "afterSteps")) {
+        collector.push({
+          index: i,
+          ...(step.name ? { name: step.name } : {}),
+          action: step.action,
+          phase,
+          status: "skipped",
+          durationMs: 0,
+          input: {},
+        });
+        continue;
+      }
       try {
         const actionDef = runtime.registry.resolve(testCase.app, step.action);
         stepCapability = inferActionCapability(actionDef);

@@ -186,7 +186,12 @@ export class McpSessionStore {
     // Validate input before lazily launching Playwright
     const parsedInput = actionDef.inputSchema.parse(resolvedInput);
 
-    if ((actionDef.id.startsWith("ui.") || actionDef.scope !== "global") && !session.ui) {
+    if (
+      (actionDef.id.startsWith("ui.") ||
+        actionDef.id === "perf.webVitals" ||
+        actionDef.capability === "ui") &&
+      !session.ui
+    ) {
       await this.ensureBrowser(session);
     }
 
@@ -251,11 +256,41 @@ export class McpSessionStore {
     const session = this.getSession(options.sessionId);
     const mobileSid = session.vars.__qakit_mobile_session_id;
     if (typeof mobileSid === "string" && mobileSid.length > 0 && !session.ui) {
+      let xmlSource = "";
+      try {
+        const srcRes = await this.exec({ sessionId: session.id, actionId: "mobile.getPageSource" });
+        xmlSource = String((srcRes.output as { xml?: string })?.xml ?? "");
+      } catch {
+        // Fallback when mobile.getPageSource is not registered
+      }
+      const elements: InteractiveElementSnapshot[] = [];
+      for (const m of xmlSource.matchAll(/<([A-Za-z0-9_.-]+)\s+([^>]+)>/g)) {
+        const attrs = m[2] ?? "";
+        const rid = /resource-id="([^"]+)"/.exec(attrs)?.[1];
+        const desc = /(?:content-desc|accessibility-id|name)="([^"]+)"/.exec(attrs)?.[1];
+        const txt = /(?:text|label)="([^"]+)"/.exec(attrs)?.[1];
+        if (rid || desc || txt) {
+          const recommendedLocator = desc
+            ? { by: "accessibilityId", value: desc }
+            : rid
+              ? { by: "id", value: rid }
+              : { by: "text", value: txt ?? "" };
+          elements.push({
+            tag: m[1] ?? "element",
+            ...(rid ? { testId: rid } : {}),
+            ...(desc ? { role: desc } : {}),
+            ...(txt ? { text: txt } : {}),
+            recommendedLocator,
+          });
+        }
+        if (elements.length >= (options.maxElements ?? 80)) break;
+      }
       return {
         sessionId: session.id,
         url: `appium://session/${mobileSid}`,
         title: `Mobile Session (${mobileSid.slice(0, 8)})`,
-        interactiveElements: [],
+        interactiveElements: elements,
+        ...(xmlSource ? { ariaSnapshot: xmlSource.slice(0, 8000) } : {}),
       };
     }
     const ui = await this.ensureBrowser(session);

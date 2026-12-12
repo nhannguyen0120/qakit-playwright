@@ -66,6 +66,7 @@ async function defaultRunK6(args: {
   body?: string;
   vus: number;
   durationSec: number;
+  stages?: Array<{ duration: string; target: number }>;
 }): Promise<K6LoadSummary> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "qakit-k6-"));
   const scriptFile = path.join(tmpDir, "load.js");
@@ -77,12 +78,15 @@ async function defaultRunK6(args: {
     body: args.body ?? null,
     vus: args.vus,
     duration: `${args.durationSec}s`,
+    stages: args.stages ?? null,
   });
 
   const script = `import http from "k6/http";
 import { check } from "k6";
 const CFG = ${cfg};
-export const options = { vus: CFG.vus, duration: CFG.duration };
+export const options = CFG.stages && CFG.stages.length > 0
+  ? { stages: CFG.stages }
+  : { vus: CFG.vus, duration: CFG.duration };
 export default function () {
   const res = http.request(CFG.method, CFG.url, CFG.body, { headers: CFG.headers, redirects: 0 });
   check(res, { "status < 400": (r) => r.status >= 200 && r.status < 400 });
@@ -98,11 +102,13 @@ export default function () {
     });
     const raw = JSON.parse(await fs.readFile(summaryFile, "utf8")) as {
       metrics?: {
-        http_reqs?: { count?: number };
-        http_req_duration?: { "p(95)"?: number; avg?: number };
+        http_reqs?: { count?: number; rate?: number };
+        http_req_duration?: { "p(95)"?: number; "p(99)"?: number; avg?: number };
         http_req_failed?: { value?: number };
       };
     };
+    const p99Val = raw.metrics?.http_req_duration?.["p(99)"];
+    const rpsVal = raw.metrics?.http_reqs?.rate;
     return {
       url: args.url,
       method: args.method,
@@ -110,7 +116,9 @@ export default function () {
       durationSec: args.durationSec,
       requests: raw.metrics?.http_reqs?.count ?? 0,
       p95Ms: Math.round((raw.metrics?.http_req_duration?.["p(95)"] ?? 0) * 100) / 100,
+      ...(p99Val !== undefined ? { p99Ms: Math.round(p99Val * 100) / 100 } : {}),
       avgMs: Math.round((raw.metrics?.http_req_duration?.avg ?? 0) * 100) / 100,
+      ...(rpsVal !== undefined ? { rps: Math.round(rpsVal * 100) / 100 } : {}),
       errorRate: raw.metrics?.http_req_failed?.value ?? 0,
     };
   } catch (err) {
@@ -130,9 +138,13 @@ export default function () {
   }
 }
 
-async function defaultRunLighthouse(args: { url: string }): Promise<LighthouseSummary> {
+async function defaultRunLighthouse(args: {
+  url: string;
+  formFactor?: "mobile" | "desktop";
+}): Promise<LighthouseSummary> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "qakit-lh-"));
   const reportFile = path.join(tmpDir, "report.json");
+  const formFactor = args.formFactor ?? "desktop";
   try {
     await execFileAsync(
       "lighthouse",
@@ -141,7 +153,9 @@ async function defaultRunLighthouse(args: { url: string }): Promise<LighthouseSu
         "--output=json",
         `--output-path=${reportFile}`,
         "--quiet",
-        "--only-categories=performance",
+        "--only-categories=performance,accessibility,seo",
+        `--form-factor=${formFactor}`,
+        ...(formFactor === "desktop" ? ["--screenEmulation.disabled"] : []),
         "--chrome-flags=--headless --no-sandbox",
       ],
       {
@@ -151,17 +165,27 @@ async function defaultRunLighthouse(args: { url: string }): Promise<LighthouseSu
       },
     );
     const parsed = JSON.parse(await fs.readFile(reportFile, "utf8")) as {
-      categories?: { performance?: { score?: number } };
+      categories?: {
+        performance?: { score?: number };
+        accessibility?: { score?: number };
+        seo?: { score?: number };
+      };
       audits?: {
         "largest-contentful-paint"?: { numericValue?: number };
         "cumulative-layout-shift"?: { numericValue?: number };
+        "total-blocking-time"?: { numericValue?: number };
       };
     };
+    const accScore = parsed.categories?.accessibility?.score;
+    const seoScore = parsed.categories?.seo?.score;
     return {
       url: args.url,
       performanceScore: Math.round((parsed.categories?.performance?.score ?? 0) * 100),
+      ...(accScore !== undefined ? { accessibilityScore: Math.round(accScore * 100) } : {}),
+      ...(seoScore !== undefined ? { seoScore: Math.round(seoScore * 100) } : {}),
       lcpMs: parsed.audits?.["largest-contentful-paint"]?.numericValue,
       cls: parsed.audits?.["cumulative-layout-shift"]?.numericValue,
+      tbtMs: parsed.audits?.["total-blocking-time"]?.numericValue,
     };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;

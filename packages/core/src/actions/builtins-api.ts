@@ -22,8 +22,19 @@ export function createApiGlobalActions(): ActionDefinition[] {
       inputSchema: z.object({
         method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]),
         url: z.string().min(1),
-        headers: z.record(z.string(), z.string()).optional(),
+        pathParams: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
         params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+        headers: z.record(z.string(), z.string()).optional(),
+        auth: z
+          .object({
+            type: z.enum(["none", "bearer", "basic", "apikey"]),
+            token: z.string().optional(),
+            username: z.string().optional(),
+            password: z.string().optional(),
+            headerName: z.string().optional(),
+            value: z.string().optional(),
+          })
+          .optional(),
         body: z.unknown().optional(),
         form: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
         multipart: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
@@ -31,7 +42,36 @@ export function createApiGlobalActions(): ActionDefinition[] {
         timeoutMs: z.number().int().positive().optional(),
       }),
       async run(ctx, input) {
-        const res = await ctx.api.request(input);
+        let resolvedUrl = input.url;
+        if (input.pathParams) {
+          for (const [key, val] of Object.entries(input.pathParams)) {
+            const encoded = encodeURIComponent(String(val));
+            resolvedUrl = resolvedUrl
+              .replaceAll(`{${key}}`, encoded)
+              .replace(
+                new RegExp(`:${key.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}(?=/|$|\\?)`, "g"),
+                encoded,
+              );
+          }
+        }
+        const mergedHeaders: Record<string, string> = { ...(input.headers ?? {}) };
+        if (input.auth && input.auth.type !== "none") {
+          if (input.auth.type === "bearer" && input.auth.token) {
+            mergedHeaders.Authorization ??= `Bearer ${input.auth.token}`;
+          } else if (input.auth.type === "basic" && input.auth.username !== undefined) {
+            const creds = Buffer.from(
+              `${input.auth.username}:${input.auth.password ?? ""}`,
+            ).toString("base64");
+            mergedHeaders.Authorization ??= `Basic ${creds}`;
+          } else if (input.auth.type === "apikey" && input.auth.value) {
+            mergedHeaders[input.auth.headerName?.trim() || "X-Api-Key"] ??= input.auth.value;
+          }
+        }
+        const res = await ctx.api.request({
+          ...input,
+          url: resolvedUrl,
+          ...(Object.keys(mergedHeaders).length > 0 ? { headers: mergedHeaders } : {}),
+        });
         return {
           status: res.status,
           headers: res.headers,

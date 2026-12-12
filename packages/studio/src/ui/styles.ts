@@ -7,6 +7,7 @@
 export function renderStudioStyles(): string {
   return `
     :root, [data-theme="graphite"] {
+      color-scheme: dark;
       --bg: #0d1117;
       --surface: #161b22;
       --surface-2: #1f2630;
@@ -29,6 +30,7 @@ export function renderStudioStyles(): string {
       --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.45);
     }
     [data-theme="light"] {
+      color-scheme: light;
       --bg: #fafaf9;
       --surface: #ffffff;
       --surface-2: #f4f4f5;
@@ -626,6 +628,22 @@ export function renderStudioStyles(): string {
     .status-dot.pass { background: var(--pass); }
     .status-dot.fail { background: var(--fail); }
     .status-dot.warn { background: var(--warn); }
+    select, option { background-color: var(--surface); color: var(--text); }
+    .kv-table { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+    .kv-row { display: grid; grid-template-columns: 20px 1fr 1fr auto; gap: 6px; align-items: center; }
+    .kv-row input[type="text"], .kv-row input:not([type]) { padding: 5px 8px; font-size: 12px; font-family: var(--mono); }
+    .param-json { width: 100%; min-height: 76px; font-family: var(--mono); font-size: 12px; padding: 7px 9px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); color: var(--text); resize: vertical; }
+    .param-err { font-size: 11px; color: var(--fail); margin-top: 3px; }
+    .api-resp-box { margin-top: 10px; padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+    .null-badge { display: inline-block; padding: 1px 5px; border-radius: 4px; background: var(--surface-2); color: var(--muted); font-family: var(--mono); font-size: 10px; font-style: italic; }
+    .suggest-item.active, .list-item.kbd-active { background: var(--surface-2); outline: 1px solid var(--accent); }
+    .step-card.running { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .step-card.step-pass { border-left: 3px solid var(--pass); }
+    .step-card.step-fail { border-left: 3px solid var(--fail); }
+    .live-drawer { margin-top: 10px; padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); max-height: 220px; overflow-y: auto; }
+    .code-wrap { display: grid; grid-template-columns: 42px 1fr; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); overflow: hidden; }
+    .code-gutter { padding: 10px 6px; background: var(--surface); color: var(--muted); font-family: var(--mono); font-size: 12px; line-height: 1.5; text-align: right; user-select: none; border-right: 1px solid var(--border); overflow: hidden; }
+    .code-wrap textarea.code-area { border: 0; border-radius: 0; line-height: 1.5; padding: 10px; }
     @media (max-width: 960px) {
       .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
       nav.rail { flex-direction: row; border-right: 0; border-bottom: 1px solid var(--border); padding: 8px; overflow-x: auto; }

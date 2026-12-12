@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
+import { watch as fsWatch } from "node:fs";
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -12,6 +14,7 @@ import {
   formatHtmlReport,
   formatJsonReport,
   formatJunitXmlReport,
+  formatSarifReport,
   getPlaywrightExecutablePath,
   type LogLevel,
   loadDataModule,
@@ -22,6 +25,7 @@ import {
   QakitLogger,
   resolveSafePath,
   runTestAssetFile,
+  runTestFolder,
   runTestSuiteFile,
   type SuiteRunResult,
   type TraceMode,
@@ -94,6 +98,15 @@ export function createCliProgram(): Command {
       "chromium",
     )
     .option("--headed", "Run Playwright browser in headed mode", false)
+    .option("--debug", "Enable Playwright Inspector (PWDEBUG=1) in headed mode", false)
+    .option("--watch", "Watch target files and re-run on save", false)
+    .option("--case <index>", "Run a single 0-based case index inside a multi-case YAML", (val) => {
+      const parsed = Number.parseInt(val, 10);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        throw new Error("--case must be a non-negative integer.");
+      }
+      return parsed;
+    })
     .option("--slow-mo <ms>", "Slow down Playwright operations by N ms for debugging", (val) => {
       const parsed = Number.parseInt(val, 10);
       if (!Number.isInteger(parsed) || parsed < 0 || parsed > 10000) {
@@ -139,9 +152,9 @@ export function createCliProgram(): Command {
     )
     .option(
       "-r, --report <format>",
-      "Report format: console | json | junit | html",
+      "Report format: console | json | junit | html | sarif",
       (val: string) => {
-        const valid = ["console", "json", "junit", "html"];
+        const valid = ["console", "json", "junit", "html", "sarif"];
         if (!valid.includes(val)) {
           throw new Error(`Invalid --report "${val}". Allowed: ${valid.join(", ")}.`);
         }
@@ -159,6 +172,9 @@ export function createCliProgram(): Command {
           env?: string;
           browser: BrowserEngineName;
           headed: boolean;
+          debug: boolean;
+          watch: boolean;
+          case?: number;
           slowMo?: number;
           workers?: number;
           tag?: string;
@@ -173,89 +189,140 @@ export function createCliProgram(): Command {
           allureResults?: string;
         },
       ) => {
-        const runtime = await resolveRuntime(opts.config);
-        const logger = new QakitLogger(opts.logLevel);
-        const absTarget = path.resolve(target);
-        const commonOpts = {
-          env: opts.env,
-          browserType: opts.browser,
-          headed: opts.headed,
-          slowMo: opts.slowMo,
-          logger,
-          screenshotOnFailure: opts.screenshotOnFailure,
-          screenshotEveryStep: opts.screenshotEveryStep,
-          trace: opts.trace,
-        };
-        let result: SuiteRunResult | Awaited<ReturnType<typeof runTestAssetFile>>[number];
-        if (absTarget.endsWith(".json")) {
-          result = await runTestSuiteFile(runtime, absTarget, {
-            ...commonOpts,
-            workers: opts.workers,
-            tags: opts.tag
-              ? opts.tag
-                  .split(",")
-                  .map((t) => t.trim())
-                  .filter(Boolean)
-              : undefined,
-            excludeTags: opts.excludeTag
-              ? opts.excludeTag
-                  .split(",")
-                  .map((t) => t.trim())
-                  .filter(Boolean)
-              : undefined,
-            shard: opts.shard ? parseShardSpec(opts.shard) : undefined,
-          });
-        } else {
-          const caseResults = await runTestAssetFile(runtime, absTarget, commonOpts);
-          if (caseResults.length === 1 && caseResults[0]) {
-            result = caseResults[0];
+        if (opts.debug) {
+          process.env.PWDEBUG = "1";
+        }
+        const executeOnce = async () => {
+          const runtime = await resolveRuntime(opts.config);
+          const logger = new QakitLogger(opts.logLevel);
+          const absTarget = path.resolve(target);
+          const commonOpts = {
+            env: opts.env,
+            browserType: opts.browser,
+            headed: opts.headed || opts.debug,
+            slowMo: opts.slowMo,
+            logger,
+            screenshotOnFailure: opts.screenshotOnFailure,
+            screenshotEveryStep: opts.screenshotEveryStep,
+            trace: opts.trace,
+          };
+          let result: SuiteRunResult | Awaited<ReturnType<typeof runTestAssetFile>>[number];
+          const targetStat = await fs.stat(absTarget).catch(() => null);
+          if (targetStat?.isDirectory()) {
+            const relFolder = path.relative(runtime.workspaceRoot, absTarget) || ".";
+            result = await runTestFolder(runtime, relFolder, commonOpts);
+          } else if (absTarget.endsWith(".json")) {
+            result = await runTestSuiteFile(runtime, absTarget, {
+              ...commonOpts,
+              workers: opts.workers,
+              tags: opts.tag
+                ? opts.tag
+                    .split(",")
+                    .map((t) => t.trim())
+                    .filter(Boolean)
+                : undefined,
+              excludeTags: opts.excludeTag
+                ? opts.excludeTag
+                    .split(",")
+                    .map((t) => t.trim())
+                    .filter(Boolean)
+                : undefined,
+              shard: opts.shard ? parseShardSpec(opts.shard) : undefined,
+            });
           } else {
-            const passedCount = caseResults.filter((r) => r.status === "passed").length;
-            const failedCount = caseResults.length - passedCount;
-            result = {
-              name: path.basename(absTarget),
-              filePath: absTarget,
-              workers: 1,
-              status: failedCount === 0 ? "passed" : "failed",
-              durationMs: caseResults.reduce((sum, r) => sum + r.durationMs, 0),
-              passedCount,
-              failedCount,
-              results: caseResults,
-            };
+            const caseResults = await runTestAssetFile(runtime, absTarget, {
+              ...commonOpts,
+              ...(opts.case !== undefined ? { caseIndex: opts.case } : {}),
+            });
+            if (caseResults.length === 1 && caseResults[0]) {
+              result = caseResults[0];
+            } else {
+              const passedCount = caseResults.filter((r) => r.status === "passed").length;
+              const failedCount = caseResults.length - passedCount;
+              result = {
+                name: path.basename(absTarget),
+                filePath: absTarget,
+                workers: 1,
+                status: failedCount === 0 ? "passed" : "failed",
+                durationMs: caseResults.reduce((sum, r) => sum + r.durationMs, 0),
+                passedCount,
+                failedCount,
+                results: caseResults,
+              };
+            }
           }
-        }
 
-        let formatted: string;
-        if (opts.report === "json") {
-          formatted = formatJsonReport(result);
-        } else if (opts.report === "junit") {
-          formatted = formatJunitXmlReport(result);
-        } else if (opts.report === "html") {
-          formatted = formatHtmlReport(result);
-        } else {
-          formatted = formatConsoleReport(result);
-        }
+          let formatted: string;
+          if (opts.report === "json") {
+            formatted = formatJsonReport(result);
+          } else if (opts.report === "junit") {
+            formatted = formatJunitXmlReport(result);
+          } else if (opts.report === "html") {
+            formatted = formatHtmlReport(result);
+          } else if (opts.report === "sarif") {
+            formatted = formatSarifReport(result);
+          } else {
+            formatted = formatConsoleReport(result);
+          }
 
-        if (opts.reportFile) {
-          const outPath = path.resolve(opts.reportFile);
-          await fs.mkdir(path.dirname(outPath), { recursive: true });
-          await fs.writeFile(outPath, formatted, "utf8");
-          console.log(`REPORT WRITTEN: ${outPath}`);
-        } else {
-          console.log(formatted);
-        }
+          if (opts.reportFile) {
+            const outPath = path.resolve(opts.reportFile);
+            await fs.mkdir(path.dirname(outPath), { recursive: true });
+            await fs.writeFile(outPath, formatted, "utf8");
+            console.log(`REPORT WRITTEN: ${outPath}`);
+          } else {
+            console.log(formatted);
+          }
 
-        if (opts.allureResults) {
-          const allureOut = await writeAllureResults(result, opts.allureResults, {
-            envName: opts.env,
-          });
-          console.log(
-            `ALLURE RESULTS WRITTEN: ${allureOut.outputDir} (${allureOut.resultCount} results, ${allureOut.attachmentCount} attachments)`,
+          if (opts.allureResults) {
+            const allureOut = await writeAllureResults(result, opts.allureResults, {
+              envName: opts.env,
+            });
+            console.log(
+              `ALLURE RESULTS WRITTEN: ${allureOut.outputDir} (${allureOut.resultCount} results, ${allureOut.attachmentCount} attachments)`,
+            );
+          }
+
+          if (result.status !== "passed") {
+            process.exitCode = 1;
+          } else if (opts.watch) {
+            process.exitCode = 0;
+          }
+        };
+
+        await executeOnce();
+        if (opts.watch) {
+          const watchRoot = path.resolve(target);
+          const watchStat = await fs.stat(watchRoot).catch(() => null);
+          console.log(`\nWatching ${watchRoot} for changes (Ctrl+C to stop)...`);
+          let timer: NodeJS.Timeout | undefined;
+          let running = false;
+          const watcher = fsWatch(
+            watchRoot,
+            watchStat?.isDirectory() ? { recursive: true } : {},
+            (_evt, fileName) => {
+              if (fileName && !/\.(ya?ml|json|ts|js|mjs)$/i.test(fileName)) return;
+              if (timer) clearTimeout(timer);
+              timer = setTimeout(async () => {
+                if (running) return;
+                running = true;
+                try {
+                  console.log(
+                    `\nChange detected${fileName ? ` (${fileName})` : ""}; re-running...`,
+                  );
+                  await executeOnce();
+                } catch (err) {
+                  console.error(err instanceof Error ? err.message : String(err));
+                } finally {
+                  running = false;
+                }
+              }, 250);
+            },
           );
-        }
-
-        if (result.status !== "passed") {
-          process.exitCode = 1;
+          process.once("SIGINT", () => {
+            watcher.close();
+            process.exit(0);
+          });
         }
       },
     );
@@ -277,9 +344,40 @@ export function createCliProgram(): Command {
               `Unknown app "${testCase.app}" in "${filePath}". Known apps: ${known}. Hint: register "${testCase.app}" in qakit.config.ts.`,
             );
           }
+          let loadedData: Record<string, unknown> | undefined;
           if (testCase.data) {
-            await loadDataModule(runtime.workspaceRoot, testCase.data, filePath);
+            loadedData = await loadDataModule(runtime.workspaceRoot, testCase.data, filePath);
           }
+          const hasTemplateToken = (val: unknown): boolean => {
+            if (typeof val === "string") return /\$(?:data|vars|env|row|rowIndex)\b/.test(val);
+            if (Array.isArray(val)) return val.some(hasTemplateToken);
+            if (val && typeof val === "object") {
+              return Object.values(val as Record<string, unknown>).some(hasTemplateToken);
+            }
+            return false;
+          };
+          const collectDataRefs = (val: unknown, out: string[] = []): string[] => {
+            if (typeof val === "string") {
+              for (const m of val.matchAll(/\$data\.([a-zA-Z0-9_.-]+)/g)) {
+                if (m[1]) out.push(m[1]);
+              }
+            } else if (Array.isArray(val)) {
+              for (const item of val) collectDataRefs(item, out);
+            } else if (val && typeof val === "object") {
+              for (const v of Object.values(val as Record<string, unknown>))
+                collectDataRefs(v, out);
+            }
+            return out;
+          };
+          const hasDataKey = (obj: unknown, dotPath: string): boolean => {
+            let cur: unknown = obj;
+            for (const part of dotPath.split(".")) {
+              if (cur === null || cur === undefined || typeof cur !== "object") return false;
+              if (!Object.hasOwn(cur as object, part)) return false;
+              cur = (cur as Record<string, unknown>)[part];
+            }
+            return true;
+          };
           const allSteps = [
             ...(testCase.beforeSteps ?? []).map((step, i) => ({
               step,
@@ -294,13 +392,37 @@ export function createCliProgram(): Command {
             })),
           ];
           for (const item of allSteps) {
+            let actionDef: ReturnType<typeof runtime.registry.resolve>;
             try {
-              runtime.registry.resolve(testCase.app, item.step.action);
+              actionDef = runtime.registry.resolve(testCase.app, item.step.action);
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
               throw new Error(
                 `Validation failed in "${filePath}" (${testCase.name}) at ${item.phase} #${item.index + 1} (${item.step.action}): ${msg}`,
               );
+            }
+            const rawWith = item.step.with ?? {};
+            const defaults = runtime.registry.getDefaultWith(testCase.app, item.step.action);
+            const stepWith = defaults ? { ...defaults, ...rawWith } : rawWith;
+            if (loadedData) {
+              for (const ref of collectDataRefs(stepWith)) {
+                if (!hasDataKey(loadedData, ref)) {
+                  throw new Error(
+                    `Validation failed in "${filePath}" (${testCase.name}) at ${item.phase} #${item.index + 1} (${item.step.action}): missing "$data.${ref}" in "${testCase.data}". Hint: export "${ref}" from "${testCase.data}" or update the token.`,
+                  );
+                }
+              }
+            }
+            if (!hasTemplateToken(stepWith)) {
+              const parsed = actionDef.inputSchema.safeParse(stepWith);
+              if (!parsed.success) {
+                const issues = parsed.error.issues
+                  .map((iss) => `${iss.path.join(".") || "(input)"}: ${iss.message}`)
+                  .join("; ");
+                throw new Error(
+                  `Validation failed in "${filePath}" (${testCase.name}) at ${item.phase} #${item.index + 1} (${item.step.action}): ${issues}. Hint: run "qakit list-actions --app ${testCase.app}" to check required parameters.`,
+                );
+              }
             }
           }
         }
@@ -311,6 +433,9 @@ export function createCliProgram(): Command {
         const { filePath, suite } = await loadJsonTestSuite(runtime.workspaceRoot, absTarget);
         if (suite.setup) {
           await validateYaml(path.resolve(path.dirname(filePath), suite.setup));
+        }
+        if (suite.teardown) {
+          await validateYaml(path.resolve(path.dirname(filePath), suite.teardown));
         }
         for (const rel of suite.tests) {
           await validateYaml(path.resolve(path.dirname(filePath), rel));
@@ -467,6 +592,30 @@ export function createCliProgram(): Command {
           rel: "suites/smoke.suite.json",
           content: `${JSON.stringify({ $schema: "../.qakit/schemas/qakit.suite.schema.json", name: "Smoke Suite", workers: 2, retries: 0, tests: ["../tests/smoke/example.yaml"] }, null, 2)}\n`,
         },
+        ...(selected.has("perf")
+          ? [
+              {
+                rel: "tests/perf/web-vitals.yaml",
+                content: `# yaml-language-server: $schema=../../.qakit/schemas/qakit.test.schema.json\nname: "Web Vitals budget check"\napp: "web"\ntags: ["perf"]\nsteps:\n  - name: "Open home page"\n    action: "ui.goto"\n    with:\n      url: "/"\n  - name: "Measure home page vitals"\n    action: "perf.webVitals"\n    with:\n      maxLcpMs: 3000\n`,
+              },
+            ]
+          : []),
+        ...(selected.has("security")
+          ? [
+              {
+                rel: "tests/security/headers-audit.yaml",
+                content: `# yaml-language-server: $schema=../../.qakit/schemas/qakit.test.schema.json\nname: "Security headers baseline"\napp: "web"\ntags: ["security"]\nsteps:\n  - name: "Check HTTP security headers"\n    action: "security.auditHeaders"\n    with:\n      path: "/"\n`,
+              },
+            ]
+          : []),
+        ...(selected.has("mobile")
+          ? [
+              {
+                rel: "tests/mobile/app-smoke.yaml",
+                content: `# yaml-language-server: $schema=../../.qakit/schemas/qakit.test.schema.json\nname: "Mobile Appium smoke"\napp: "web"\ntags: ["mobile"]\nsteps:\n  - name: "Start Appium session"\n    action: "mobile.startSession"\n    with:\n      platformName: "Android"\n      deviceName: "emulator-5554"\n  - name: "Close session"\n    action: "mobile.closeSession"\n`,
+              },
+            ]
+          : []),
       ];
 
       for (const f of files) {
@@ -514,6 +663,88 @@ export function createCliProgram(): Command {
       };
       process.once("SIGINT", shutdown);
       process.once("SIGTERM", shutdown);
+    });
+
+  program
+    .command("record [url]")
+    .description("Launch Playwright Codegen to record browser interactions")
+    .option("-b, --browser <engine>", "Browser engine: chromium | firefox | webkit", "chromium")
+    .action(async (url = "https://example.com", opts: { browser: string }) => {
+      const req = createRequire(import.meta.url);
+      const pwPkg = req.resolve("playwright/package.json");
+      const pwCli = path.join(path.dirname(pwPkg), "cli.js");
+      await new Promise<void>((resolve, reject) => {
+        const child = execFile(
+          process.execPath,
+          [pwCli, "codegen", `--browser=${opts.browser}`, url],
+          (err) => {
+            if (err) reject(err);
+            else resolve();
+          },
+        );
+        child.stdout?.pipe(process.stdout);
+        child.stderr?.pipe(process.stderr);
+      });
+    });
+
+  program
+    .command("show-trace <zipPath>")
+    .description("Open a Playwright trace .zip archive in Playwright Trace Viewer")
+    .action(async (zipPath: string) => {
+      const absZip = path.resolve(zipPath);
+      await fs.access(absZip);
+      const req = createRequire(import.meta.url);
+      const pwPkg = req.resolve("playwright/package.json");
+      const pwCli = path.join(path.dirname(pwPkg), "cli.js");
+      await new Promise<void>((resolve, reject) => {
+        const child = execFile(process.execPath, [pwCli, "show-trace", absZip], (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+        child.stdout?.pipe(process.stdout);
+        child.stderr?.pipe(process.stderr);
+      });
+    });
+
+  program
+    .command("report [resultsDir]")
+    .description(
+      "Serve an Allure results directory via Allure CLI (default: .qakit/allure-results)",
+    )
+    .action(async (resultsDir = ".qakit/allure-results") => {
+      const absDir = path.resolve(resultsDir);
+      await fs.access(absDir);
+      let cliScript: string | undefined;
+      try {
+        const req = createRequire(import.meta.url);
+        const allureMain = req.resolve("allure");
+        cliScript = path.resolve(path.dirname(allureMain), "..", "cli.js");
+      } catch {
+        // Fallback to npx-cli.js
+      }
+      const args = cliScript
+        ? [cliScript, "serve", absDir]
+        : [
+            path.join(
+              path.dirname(process.execPath),
+              process.platform === "win32" ? "node_modules" : "../lib/node_modules",
+              "npm",
+              "bin",
+              "npx-cli.js",
+            ),
+            "--yes",
+            "allure",
+            "serve",
+            absDir,
+          ];
+      await new Promise<void>((resolve, reject) => {
+        const child = execFile(process.execPath, args, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+        child.stdout?.pipe(process.stdout);
+        child.stderr?.pipe(process.stderr);
+      });
     });
 
   program

@@ -106,7 +106,12 @@ async function mapStepToAllure(
   const label = `${phasePrefix}#${step.index + 1} ${step.action}${step.name ? ` — ${step.name}` : ""}`;
   const allureStep: AllureSdkStepResult = {
     name: label,
-    status: step.status === "passed" ? Status.PASSED : Status.FAILED,
+    status:
+      step.status === "passed"
+        ? Status.PASSED
+        : step.status === "skipped"
+          ? Status.SKIPPED
+          : Status.FAILED,
     stage: Stage.FINISHED,
     start,
     stop,
@@ -207,13 +212,14 @@ export async function writeAllureResults(
       tc.afterSteps?.find((s) => s.status === "failed");
 
     const fullName = `${tc.app}.${tc.name}`;
+    const allSkipped = tc.steps.length > 0 && tc.steps.every((s) => s.status === "skipped");
     const allureResult: AllureSdkTestResult = {
       uuid,
       historyId: md5(`${tc.app}::${tc.filePath}::${tc.name}`),
       testCaseId: md5(fullName),
       fullName,
       name: tc.name,
-      status: tc.status === "passed" ? Status.PASSED : Status.FAILED,
+      status: allSkipped ? Status.SKIPPED : tc.status === "passed" ? Status.PASSED : Status.FAILED,
       stage: Stage.FINISHED,
       start,
       stop,

@@ -308,6 +308,16 @@ describe("@qakit-pw/studio Local Server Bridge", () => {
     const traceTraversal = await fetch(`${studio.url}/api/trace-file?path=../../outside.zip`);
     expect(traceTraversal.status).toBe(400);
 
+    const traceDir = path.join(dir, ".qakit", "artifacts");
+    await fs.mkdir(traceDir, { recursive: true });
+    const sampleTracePath = path.join(traceDir, "sample-trace.zip");
+    await fs.writeFile(sampleTracePath, Buffer.from(`PK\x05\x06${"\x00".repeat(18)}`));
+    const goodTraceRes = await fetch(
+      `${studio.url}/api/trace-file?path=${encodeURIComponent(".qakit/artifacts/sample-trace.zip")}`,
+    );
+    expect(goodTraceRes.status).toBe(200);
+    expect(goodTraceRes.headers.get("content-type")).toBe("application/zip");
+
     const missingAllure = await fetch(`${studio.url}/api/reports/allure`, {
       method: "POST",
       headers: { "content-type": "application/json" },

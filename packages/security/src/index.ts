@@ -43,6 +43,10 @@ export interface NucleiFinding {
 }
 
 export interface SecurityPluginOptions {
+  /** Rule IDs to suppress across all security actions (baseline allowlist). */
+  readonly ignoreRuleIds?: readonly string[];
+  /** Minimum severity that causes built-in security audits to fail (default: "info"). */
+  readonly failOnSeverity?: NucleiSeverity;
   /** Injectable Nuclei runner for deterministic testing without requiring nuclei binary. */
   readonly runNuclei?: (args: {
     url: string;
@@ -125,6 +129,20 @@ async function defaultRunNuclei(args: {
  */
 export function createSecurityActions(options: SecurityPluginOptions = {}): ActionDefinition[] {
   const runNuclei = options.runNuclei ?? defaultRunNuclei;
+  const globalIgnore = new Set(options.ignoreRuleIds ?? []);
+  const defaultFailSev: NucleiSeverity = options.failOnSeverity ?? "info";
+
+  const filterAndCheck = (
+    rawFindings: SecurityFinding[],
+    localIgnore?: string[],
+    failSev?: NucleiSeverity,
+  ) => {
+    const suppressed = new Set([...globalIgnore, ...(localIgnore ?? [])]);
+    const findings = rawFindings.filter((f) => !suppressed.has(f.ruleId));
+    const minRank = SEVERITY_RANK[failSev ?? defaultFailSev];
+    const failing = findings.filter((f) => SEVERITY_RANK[f.severity as NucleiSeverity] >= minRank);
+    return { findings, failing };
+  };
 
   const auditHeaders = defineAction({
     id: "security.auditHeaders",
@@ -144,6 +162,8 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
       requireHsts: z.boolean().default(false),
       forbidPoweredBy: z.boolean().default(true),
       checkCspStrength: z.boolean().default(true),
+      ignoreRuleIds: z.array(z.string()).optional(),
+      failOnSeverity: z.enum(["info", "low", "medium", "high", "critical"]).optional(),
     }),
     async run(ctx, input) {
       const targetUrl = assertAllowedTargetUrl(input.path, ctx.baseUrl);
@@ -157,68 +177,81 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
         Object.entries(res.headers).map(([k, v]) => [k.toLowerCase(), v]),
       );
 
-      const findings: SecurityFinding[] = [];
+      const rawFindings: SecurityFinding[] = [];
       const csp = headers["content-security-policy"] ?? "";
       if (!csp) {
-        findings.push({
+        rawFindings.push({
           ruleId: "SEC-HDR-CSP",
           severity: "medium",
           title: "Missing Content-Security-Policy",
           target: targetUrl,
+          remediation: "Set a strict Content-Security-Policy header (e.g. default-src 'self').",
         });
       } else if (
         input.checkCspStrength &&
         (/unsafe-inline|unsafe-eval/i.test(csp) || /script-src[^;]*\*/i.test(csp))
       ) {
-        findings.push({
+        rawFindings.push({
           ruleId: "SEC-HDR-CSP-WEAK",
           severity: "low",
           title: "Weak CSP directive (unsafe-inline/unsafe-eval/*)",
           target: targetUrl,
+          remediation: "Replace 'unsafe-inline'/'unsafe-eval' and wildcards with nonces or hashes.",
         });
       }
       if ((headers["x-content-type-options"] ?? "").toLowerCase() !== "nosniff") {
-        findings.push({
+        rawFindings.push({
           ruleId: "SEC-HDR-NOSNIFF",
           severity: "low",
           title: 'Missing or invalid X-Content-Type-Options (expected "nosniff")',
           target: targetUrl,
+          remediation: 'Add response header "X-Content-Type-Options: nosniff".',
         });
       }
       const hasFrameGuard =
         Boolean(headers["x-frame-options"]) || csp.toLowerCase().includes("frame-ancestors");
       if (!hasFrameGuard) {
-        findings.push({
+        rawFindings.push({
           ruleId: "SEC-HDR-FRAME",
           severity: "medium",
           title: "Missing clickjacking guard (X-Frame-Options or CSP frame-ancestors)",
           target: targetUrl,
+          remediation: 'Add "X-Frame-Options: DENY" or CSP "frame-ancestors \'none\'".',
         });
       }
       if (!headers["referrer-policy"]) {
-        findings.push({
+        rawFindings.push({
           ruleId: "SEC-HDR-REFERRER",
           severity: "low",
           title: "Missing Referrer-Policy",
           target: targetUrl,
+          remediation: 'Add "Referrer-Policy: strict-origin-when-cross-origin" or "no-referrer".',
         });
       }
       if (input.requireHsts && !headers["strict-transport-security"]) {
-        findings.push({
+        rawFindings.push({
           ruleId: "SEC-HDR-HSTS",
           severity: "high",
           title: "Missing Strict-Transport-Security",
           target: targetUrl,
+          remediation: 'Add "Strict-Transport-Security: max-age=31536000; includeSubDomains".',
         });
       }
       if (input.forbidPoweredBy && headers["x-powered-by"]) {
-        findings.push({
+        rawFindings.push({
           ruleId: "SEC-HDR-POWEREDBY",
           severity: "info",
           title: `Server technology leaked via X-Powered-By: "${headers["x-powered-by"]}"`,
           target: targetUrl,
+          remediation: "Disable X-Powered-By header in framework/reverse-proxy config.",
         });
       }
+
+      const { findings, failing } = filterAndCheck(
+        rawFindings,
+        input.ignoreRuleIds,
+        input.failOnSeverity,
+      );
 
       ctx.setStepReport?.({
         kind: "security",
@@ -232,9 +265,9 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
         findings,
       });
 
-      if (findings.length > 0) {
+      if (failing.length > 0) {
         throw new Error(
-          `security.auditHeaders failed on ${targetUrl}: ${findings.map((f) => f.title).join("; ")}`,
+          `security.auditHeaders failed on ${targetUrl}: ${failing.map((f) => f.title).join("; ")}`,
         );
       }
       return { url: targetUrl, status: res.status, passed: true, checkedHeaders: 5 };
@@ -305,16 +338,17 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
         }
       }
 
+      const { findings: filtered, failing } = filterAndCheck(findings);
       ctx.setStepReport?.({
         kind: "security",
-        summary: `Cookie audit: ${cookies.length} cookie(s), ${findings.length} finding(s)`,
-        metrics: { cookiesChecked: cookies.length, findings: findings.length },
-        findings,
+        summary: `Cookie audit: ${cookies.length} cookie(s), ${filtered.length} finding(s)`,
+        metrics: { cookiesChecked: cookies.length, findings: filtered.length },
+        findings: filtered,
       });
 
-      if (findings.length > 0) {
+      if (failing.length > 0) {
         throw new Error(
-          `security.auditCookies failed on ${targetUrl}: ${findings.map((f) => f.title).join("; ")}`,
+          `security.auditCookies failed on ${targetUrl}: ${failing.map((f) => f.title).join("; ")}`,
         );
       }
       return { url: targetUrl, cookiesChecked: cookies.length, passed: true };
@@ -360,14 +394,15 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
           target: targetUrl,
         });
       }
+      const { findings: filtered, failing } = filterAndCheck(findings);
       ctx.setStepReport?.({
         kind: "security",
-        summary: `CORS audit: ${findings.length} finding(s) on ${targetUrl}`,
-        metrics: { findings: findings.length, allowCredentials: acac === "true" },
-        findings,
+        summary: `CORS audit: ${filtered.length} finding(s) on ${targetUrl}`,
+        metrics: { findings: filtered.length, allowCredentials: acac === "true" },
+        findings: filtered,
       });
-      if (findings.length > 0) {
-        throw new Error(`security.auditCors failed on ${targetUrl}: ${findings[0]!.title}.`);
+      if (failing.length > 0) {
+        throw new Error(`security.auditCors failed on ${targetUrl}: ${failing[0]!.title}.`);
       }
       return { url: targetUrl, allowOrigin: acao || null, allowCredentials: acac === "true" };
     },
@@ -409,16 +444,17 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
               target: targetUrl,
             },
           ];
+      const { findings: filtered, failing } = filterAndCheck(findings);
       ctx.setStepReport?.({
         kind: "security",
         summary: rejected
           ? `AuthZ gate verified (HTTP ${res.status})`
           : `AuthZ bypass risk: HTTP ${res.status}`,
-        metrics: { status: res.status, findings: findings.length },
-        findings,
+        metrics: { status: res.status, findings: filtered.length },
+        findings: filtered,
       });
-      if (!rejected) {
-        throw new Error(`security.auditAuth failed on ${targetUrl}: ${findings[0]!.title}`);
+      if (!rejected && failing.length > 0) {
+        throw new Error(`security.auditAuth failed on ${targetUrl}: ${failing[0]!.title}`);
       }
       return { url: targetUrl, status: res.status, protected: true };
     },
@@ -484,15 +520,16 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
           });
         }
       }
+      const { findings: filtered, failing } = filterAndCheck(findings);
       ctx.setStepReport?.({
         kind: "security",
-        summary: `Exposure scan: ${findings.length} finding(s) on ${targetUrl}`,
-        metrics: { findings: findings.length, status: res.status },
-        findings,
+        summary: `Exposure scan: ${filtered.length} finding(s) on ${targetUrl}`,
+        metrics: { findings: filtered.length, status: res.status },
+        findings: filtered,
       });
-      if (findings.length > 0) {
+      if (failing.length > 0) {
         throw new Error(
-          `security.scanExposure failed on ${targetUrl}: ${findings.map((f) => f.title).join("; ")}`,
+          `security.scanExposure failed on ${targetUrl}: ${failing.map((f) => f.title).join("; ")}`,
         );
       }
       return { url: targetUrl, status: res.status, clean: true };
@@ -542,11 +579,12 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
         validatedTags.push(tag);
       }
 
-      const findings = await runNuclei({
+      const rawFindings = await runNuclei({
         url: targetUrl,
         severities: input.severities,
         tags: validatedTags.length > 0 ? validatedTags : undefined,
       });
+      const findings = rawFindings.filter((f) => !globalIgnore.has(f.templateId));
 
       const mappedFindings: SecurityFinding[] = findings.map((f) => ({
         ruleId: f.templateId,

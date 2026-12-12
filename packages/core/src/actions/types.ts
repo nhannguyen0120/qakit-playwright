@@ -173,6 +173,7 @@ export interface SecurityFinding {
   readonly title: string;
   readonly target: string;
   readonly detail?: string;
+  readonly remediation?: string;
 }
 
 export type StepReportKind = "perf" | "security" | "mobile" | "db" | "web";

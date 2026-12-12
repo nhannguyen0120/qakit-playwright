@@ -9,7 +9,7 @@ export interface StoredRunRecord {
   readonly kind: "suite" | "test";
   readonly name: string;
   readonly filePath: string;
-  readonly status: "passed" | "failed";
+  readonly status: "passed" | "failed" | "skipped";
   readonly durationMs: number;
   readonly passedCount: number;
   readonly failedCount: number;
@@ -29,7 +29,26 @@ export class StudioHistoryStore {
     try {
       const raw = await fs.readFile(this.filePath, "utf8");
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? (parsed as StoredRunRecord[]) : [];
+      if (!Array.isArray(parsed)) return [];
+      // Self-heal legacy history entries where passedCount/failedCount may have been redacted
+      return parsed.map((item) => {
+        const rec = item as StoredRunRecord;
+        if (typeof rec.passedCount === "number" && typeof rec.failedCount === "number") {
+          return rec;
+        }
+        const isSuite = rec.result && "results" in rec.result;
+        const passedCount = isSuite
+          ? Number((rec.result as SuiteRunResult).passedCount) || 0
+          : rec.status === "passed"
+            ? 1
+            : 0;
+        const failedCount = isSuite
+          ? Number((rec.result as SuiteRunResult).failedCount) || 0
+          : rec.status === "failed"
+            ? 1
+            : 0;
+        return { ...rec, passedCount, failedCount };
+      });
     } catch {
       return [];
     }
@@ -56,6 +75,15 @@ export class StudioHistoryStore {
     await fs.mkdir(path.dirname(this.filePath), { recursive: true });
     await fs.writeFile(this.filePath, JSON.stringify(next, null, 2), "utf8");
     return safeRecord;
+  }
+
+  async remove(id: string): Promise<boolean> {
+    const existing = await this.list();
+    const next = existing.filter((r) => r.id !== id);
+    if (next.length === existing.length) return false;
+    await fs.mkdir(path.dirname(this.filePath), { recursive: true });
+    await fs.writeFile(this.filePath, JSON.stringify(next, null, 2), "utf8");
+    return true;
   }
 
   async clear(): Promise<void> {

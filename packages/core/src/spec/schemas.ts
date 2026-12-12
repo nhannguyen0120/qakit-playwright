@@ -17,6 +17,7 @@ export const YamlStepSchema = z.object({
   retry: z.number().int().min(0).max(5).optional(),
   retryDelayMs: z.number().int().min(0).max(30_000).optional(),
   continueOnError: z.boolean().optional(),
+  disabled: z.boolean().optional(),
 });
 
 const FOR_EACH_REF =
@@ -32,6 +33,7 @@ export const YamlTestCaseSchema = z.object({
     .regex(FOR_EACH_REF, 'forEach must reference a $data array (e.g. "$data.users")')
     .optional(),
   tags: z.array(z.string().min(1)).optional().default([]),
+  skip: z.boolean().optional(),
   beforeSteps: z.array(YamlStepSchema).optional().default([]),
   steps: z.array(YamlStepSchema).min(1, "Test case must contain at least one step"),
   afterSteps: z.array(YamlStepSchema).optional().default([]),
@@ -47,6 +49,7 @@ export const YamlNestedCaseSchema = z.object({
     .regex(FOR_EACH_REF, 'forEach must reference a $data array (e.g. "$data.users")')
     .optional(),
   tags: z.array(z.string().min(1)).optional().default([]),
+  skip: z.boolean().optional(),
   beforeSteps: z.array(YamlStepSchema).optional().default([]),
   steps: z.array(YamlStepSchema).min(1, "Case must contain at least one step"),
   afterSteps: z.array(YamlStepSchema).optional().default([]),
@@ -58,6 +61,7 @@ export const YamlMultiCaseAssetSchema = z.object({
   description: z.string().optional(),
   data: z.string().min(1).optional(),
   tags: z.array(z.string().min(1)).optional().default([]),
+  skip: z.boolean().optional(),
   beforeSteps: z.array(YamlStepSchema).optional().default([]),
   afterSteps: z.array(YamlStepSchema).optional().default([]),
   cases: z.array(YamlNestedCaseSchema).min(1, "Test asset must contain at least one case"),
@@ -106,6 +110,7 @@ export function expandYamlAssetToTestCases(asset: YamlTestAsset): YamlTestCase[]
     app: c.app ?? asset.app,
     description: c.description ?? asset.description,
     data: c.data ?? asset.data,
+    ...((c.skip ?? asset.skip) !== undefined ? { skip: c.skip ?? asset.skip } : {}),
     ...(c.forEach ? { forEach: c.forEach } : {}),
     tags: Array.from(new Set([...(asset.tags ?? []), ...(c.tags ?? [])])),
     beforeSteps: [...(asset.beforeSteps ?? []), ...(c.beforeSteps ?? [])],

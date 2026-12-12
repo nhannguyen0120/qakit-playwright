@@ -11,6 +11,8 @@ import {
   createWorkspaceFolder,
   deleteWorkspaceAsset,
   formatHtmlReport,
+  formatJsonReport,
+  formatJunitXmlReport,
   formatSarifReport,
   getPlaywrightExecutablePath,
   inferActionCapability,
@@ -18,6 +20,7 @@ import {
   listWorkspaceAssets,
   loadDataModule,
   loadJsonTestSuite,
+  loadQakitConfig,
   loadWorkspaceDotEnv,
   loadYamlTestAsset,
   moveOrRenameWorkspaceAsset,
@@ -28,11 +31,13 @@ import {
   type RunEvent,
   redactSecrets,
   resolveSafePath,
+  resolveTemplateValue,
   runTestAssetFile,
   runTestFolder,
   runTestSuiteFile,
   writeAllureResults,
 } from "@qakit-pw/core";
+import { request as playwrightRequest } from "playwright";
 import { stringify as stringifyYaml } from "yaml";
 import { StudioHistoryStore } from "./history.js";
 import { StudioRecorderController } from "./recorder.js";
@@ -94,17 +99,30 @@ function resolveAllureCliScript(workspaceRoot?: string): string | undefined {
   return undefined;
 }
 
-function flattenKeys(obj: unknown, prefix = ""): string[] {
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return [];
+function flattenKeys(obj: unknown, prefix = "", depth = 0): string[] {
+  if (!obj || typeof obj !== "object" || depth > 5) return [];
   const keys: string[] = [];
+  if (Array.isArray(obj)) {
+    const first = obj[0];
+    if (first && typeof first === "object" && !Array.isArray(first)) {
+      for (const [k, v] of Object.entries(first as Record<string, unknown>)) {
+        keys.push(`$row.${k}`);
+        if (prefix) keys.push(`$data.${prefix}.0.${k}`);
+        if (v && typeof v === "object") {
+          keys.push(...flattenKeys(v, prefix ? `${prefix}.0.${k}` : `0.${k}`, depth + 1));
+        }
+      }
+    }
+    return [...new Set(keys)];
+  }
   for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
     const next = prefix ? `${prefix}.${k}` : k;
     keys.push(`$data.${next}`);
-    if (v && typeof v === "object" && !Array.isArray(v)) {
-      keys.push(...flattenKeys(v, next));
+    if (v && typeof v === "object") {
+      keys.push(...flattenKeys(v, next, depth + 1));
     }
   }
-  return keys;
+  return [...new Set(keys)];
 }
 
 async function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
@@ -156,6 +174,7 @@ export async function startStudioServer(
 ): Promise<StudioServerHandle> {
   const recorder = new StudioRecorderController(runtime);
   const history = new StudioHistoryStore(runtime.workspaceRoot);
+  const activeRuns = new Map<string, AbortController>();
   let actualPort = options.port ?? 4320;
 
   const server = http.createServer(async (req, res) => {
@@ -329,11 +348,20 @@ export async function startStudioServer(
           context: cfg.context ?? {},
         }));
         const environments = Object.keys(runtime.config.environments ?? {});
+        const envBaseUrls: Record<string, Record<string, string>> = {};
+        for (const [envName, envCfg] of Object.entries(runtime.config.environments ?? {})) {
+          const appUrls: Record<string, string> = {};
+          for (const [appId, appEnvCfg] of Object.entries(envCfg.apps ?? {})) {
+            if (appEnvCfg.baseUrl) appUrls[appId] = appEnvCfg.baseUrl;
+          }
+          envBaseUrls[envName] = appUrls;
+        }
         sendJson(res, 200, {
           workspaceRoot: runtime.workspaceRoot,
           configPath: runtime.configPath,
           apps,
           environments,
+          envBaseUrls,
           recording: recorder.isRecording(),
         });
         return;
@@ -342,13 +370,13 @@ export async function startStudioServer(
       if (req.method === "GET" && pathname === "/api/files") {
         const index = await listWorkspaceAssets(runtime.workspaceRoot);
         const records = await history.list();
-        const statuses: Record<string, "passed" | "failed"> = {};
+        const statuses: Record<string, "passed" | "failed" | "skipped"> = {};
         for (const rec of records) {
           const items =
             rec.kind === "suite" && "results" in rec.result
               ? rec.result.results
-              : [rec.result as { filePath?: string; status?: "passed" | "failed" }];
-          const runFileStatuses = new Map<string, "passed" | "failed">();
+              : [rec.result as { filePath?: string; status?: "passed" | "failed" | "skipped" }];
+          const runFileStatuses = new Map<string, "passed" | "failed" | "skipped">();
           for (const item of items) {
             if (!item.filePath || !item.status) continue;
             const rel = path.relative(runtime.workspaceRoot, item.filePath).replaceAll("\\", "/");
@@ -815,7 +843,13 @@ export async function startStudioServer(
           }
           const rows = await db.queryAll(body.sql, body.params ?? []);
           const capped = rows.slice(0, 200);
-          const columns = capped[0] ? Object.keys(capped[0]) : [];
+          const colSet = new Set<string>();
+          for (const row of capped) {
+            if (row && typeof row === "object") {
+              for (const k of Object.keys(row)) colSet.add(k);
+            }
+          }
+          const columns = [...colSet];
           sendJson(res, 200, {
             dialect: db.dialect ?? "sqlite",
             columns,
@@ -862,7 +896,182 @@ export async function startStudioServer(
           capability: a.capability ?? inferActionCapability(a),
           label: a.label ?? a.id,
           riskLevel: a.riskLevel ?? "safe",
+          enabled: true,
         }));
+        const registeredIds = new Set(allActions.map((a) => a.id));
+        const optionalCatalog: Array<{
+          id: string;
+          scope: string;
+          description: string;
+          capability: string;
+          label: string;
+          riskLevel: string;
+          enabled: boolean;
+          pluginPackage: string;
+        }> = [
+          {
+            id: "perf.webVitals",
+            scope: "global",
+            description: "Measure Core Web Vitals (LCP, FCP, TTFB, CLS) on active Playwright page",
+            capability: "perf",
+            label: "Web Vitals",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/perf",
+          },
+          {
+            id: "perf.k6Load",
+            scope: "global",
+            description:
+              "Run Grafana k6 HTTP load test with VU/stages and p95/p99/RPS SLA assertions",
+            capability: "perf",
+            label: "k6 Load Test",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/perf",
+          },
+          {
+            id: "perf.lighthouse",
+            scope: "global",
+            description: "Run Lighthouse audit (performance, accessibility, SEO, LCP, CLS, TBT)",
+            capability: "perf",
+            label: "Lighthouse Audit",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/perf",
+          },
+          {
+            id: "security.auditHeaders",
+            scope: "global",
+            description:
+              "Audit HTTP security response headers (CSP, nosniff, X-Frame-Options, Referrer-Policy, HSTS)",
+            capability: "security",
+            label: "Audit Security Headers",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/security",
+          },
+          {
+            id: "security.auditCookies",
+            scope: "global",
+            description: "Audit Set-Cookie flags (HttpOnly, Secure, SameSite)",
+            capability: "security",
+            label: "Audit Cookies",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/security",
+          },
+          {
+            id: "security.auditCors",
+            scope: "global",
+            description: "Check CORS headers for wildcard/reflected origin with credentials",
+            capability: "security",
+            label: "Audit CORS",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/security",
+          },
+          {
+            id: "security.auditAuth",
+            scope: "global",
+            description: "Verify unauthenticated requests are rejected with 401/403",
+            capability: "security",
+            label: "Audit Auth Guard",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/security",
+          },
+          {
+            id: "security.scanExposure",
+            scope: "global",
+            description: "Probe sensitive files/endpoints (.env, .git/config, actuator, swagger)",
+            capability: "security",
+            label: "Scan Exposure",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/security",
+          },
+          {
+            id: "security.nucleiScan",
+            scope: "global",
+            description: "Run Nuclei vulnerability scanner with safe-tag allowlist",
+            capability: "security",
+            label: "Nuclei Scan",
+            riskLevel: "moderate",
+            enabled: false,
+            pluginPackage: "@qakit-pw/security",
+          },
+          {
+            id: "mobile.startSession",
+            scope: "global",
+            description: "Start an Appium 2 W3C WebDriver mobile session (Android / iOS)",
+            capability: "mobile",
+            label: "Start Mobile Session",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/mobile",
+          },
+          {
+            id: "mobile.tap",
+            scope: "global",
+            description: "Tap a mobile element",
+            capability: "mobile",
+            label: "Mobile Tap",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/mobile",
+          },
+          {
+            id: "mobile.tapAt",
+            scope: "global",
+            description: "Tap exact screen coordinates (x, y)",
+            capability: "mobile",
+            label: "Mobile Tap Coordinates",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/mobile",
+          },
+          {
+            id: "mobile.fill",
+            scope: "global",
+            description: "Fill text into a mobile input",
+            capability: "mobile",
+            label: "Mobile Fill",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/mobile",
+          },
+          {
+            id: "mobile.getPageSource",
+            scope: "global",
+            description: "Retrieve mobile UI hierarchy XML source",
+            capability: "mobile",
+            label: "Mobile XML Source",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/mobile",
+          },
+          {
+            id: "mobile.screenshot",
+            scope: "global",
+            description: "Capture mobile device screenshot",
+            capability: "mobile",
+            label: "Mobile Screenshot",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/mobile",
+          },
+          {
+            id: "mobile.closeSession",
+            scope: "global",
+            description: "Close active Appium 2 mobile session",
+            capability: "mobile",
+            label: "Close Mobile Session",
+            riskLevel: "safe",
+            enabled: false,
+            pluginPackage: "@qakit-pw/mobile",
+          },
+        ].filter((item) => !registeredIds.has(item.id));
         const [hasK6, hasNuclei, hasAppium] = await Promise.all([
           checkCommandAvailable("k6"),
           checkCommandAvailable("nuclei"),
@@ -873,10 +1082,176 @@ export async function startStudioServer(
           workspaceRoot: runtime.workspaceRoot,
           apps,
           environments: runtime.config.environments ?? {},
-          actions: allActions,
+          actions: [...allActions, ...optionalCatalog],
+          enabledActionCount: allActions.length,
           plugins: { k6: hasK6, nuclei: hasNuclei, appium: hasAppium },
+          registeredPlugins: (runtime.config.plugins ?? []).map((p) => ({
+            name: p.id,
+            actionCount: p.actions?.length ?? 0,
+          })),
           rawConfig,
         });
+        return;
+      }
+
+      if (req.method === "PUT" && pathname === "/api/config") {
+        const body = await readJsonBody<{
+          rawConfig?: string;
+          patch?: {
+            upsertApp?: { id: string; baseUrl: string; description?: string };
+            removeApp?: string;
+            upsertEnv?: { name: string; apps: Record<string, { baseUrl: string }> };
+            removeEnv?: string;
+          };
+        }>(req);
+        const safeCfg = resolveSafePath(
+          runtime.workspaceRoot,
+          path.relative(runtime.workspaceRoot, runtime.configPath) || "qakit.config.ts",
+        );
+        let nextRaw = body.rawConfig;
+        if (nextRaw === undefined && body.patch) {
+          const curRaw = await fs.readFile(safeCfg, "utf8");
+          const appsCopy: Record<string, { baseUrl: string; description?: string }> = {};
+          for (const [id, cfg] of Object.entries(runtime.config.apps)) {
+            appsCopy[id] = {
+              baseUrl: cfg.baseUrl,
+              ...(cfg.description ? { description: cfg.description } : {}),
+            };
+          }
+          if (body.patch.upsertApp) {
+            const { id, baseUrl, description } = body.patch.upsertApp;
+            if (!/^[a-zA-Z0-9_-]+$/.test(id) || !baseUrl.trim()) {
+              sendJson(res, 400, { error: "Valid app id and baseUrl are required." });
+              return;
+            }
+            appsCopy[id] = {
+              ...(appsCopy[id] ?? {}),
+              baseUrl: baseUrl.trim(),
+              ...(description?.trim() ? { description: description.trim() } : {}),
+            };
+          }
+          if (body.patch.removeApp) {
+            delete appsCopy[body.patch.removeApp];
+          }
+          const envsCopy: Record<string, { apps?: Record<string, { baseUrl?: string }> }> =
+            JSON.parse(JSON.stringify(runtime.config.environments ?? {}));
+          if (body.patch.upsertEnv) {
+            const { name, apps: envApps } = body.patch.upsertEnv;
+            if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
+              sendJson(res, 400, { error: "Valid environment name is required." });
+              return;
+            }
+            envsCopy[name] = { ...(envsCopy[name] ?? {}), apps: envApps };
+          }
+          if (body.patch.removeEnv) {
+            delete envsCopy[body.patch.removeEnv];
+          }
+          // Patch apps / environments blocks cleanly if present, or fall back to clean defineConfig
+          const hasCustomHooks = /actions\s*:|createDbAdapter\s*:|plugins\s*:/.test(curRaw);
+          if (hasCustomHooks) {
+            const replaceConfigBlock = (
+              source: string,
+              propName: string,
+              valueLiteral: string | null,
+            ): { updated: string; found: boolean } => {
+              const re = new RegExp(`\\b${propName}\\s*:\\s*\\{`);
+              const match = re.exec(source);
+              if (!match) return { updated: source, found: false };
+              const openIdx = match.index + match[0].length - 1;
+              let depth = 0;
+              let quote: string | null = null;
+              let escaped = false;
+              let closeIdx = -1;
+              for (let i = openIdx; i < source.length; i++) {
+                const ch = source[i]!;
+                if (escaped) {
+                  escaped = false;
+                  continue;
+                }
+                if (quote) {
+                  if (ch === "\\") escaped = true;
+                  else if (ch === quote) quote = null;
+                  continue;
+                }
+                if (ch === '"' || ch === "'" || ch === "`") {
+                  quote = ch;
+                  continue;
+                }
+                if (ch === "{") depth++;
+                else if (ch === "}") {
+                  depth--;
+                  if (depth === 0) {
+                    closeIdx = i;
+                    break;
+                  }
+                }
+              }
+              if (closeIdx === -1) return { updated: source, found: false };
+              let endIdx = closeIdx + 1;
+              if (valueLiteral === null) {
+                if (source[endIdx] === ",") endIdx++;
+                const lineStart = source.lastIndexOf("\n", match.index);
+                const prefix = source.slice(lineStart + 1, match.index);
+                const startIdx = /^\s*$/.test(prefix) ? lineStart + 1 : match.index;
+                if (source[endIdx] === "\r") endIdx++;
+                if (source[endIdx] === "\n") endIdx++;
+                return { updated: source.slice(0, startIdx) + source.slice(endIdx), found: true };
+              }
+              return {
+                updated: `${source.slice(0, match.index)}${propName}: ${valueLiteral}${source.slice(endIdx)}`,
+                found: true,
+              };
+            };
+
+            let patched = curRaw;
+            if (body.patch.upsertApp || body.patch.removeApp) {
+              const appsJson = JSON.stringify(appsCopy, null, 2).replace(/\n/g, "\n  ");
+              const resApps = replaceConfigBlock(patched, "apps", appsJson);
+              patched = resApps.updated;
+            }
+            if (body.patch.upsertEnv || body.patch.removeEnv) {
+              const hasEnvs = Object.keys(envsCopy).length > 0;
+              if (hasEnvs) {
+                const envJson = JSON.stringify(envsCopy, null, 2).replace(/\n/g, "\n  ");
+                const resEnvs = replaceConfigBlock(patched, "environments", envJson);
+                if (resEnvs.found) {
+                  patched = resEnvs.updated;
+                } else {
+                  patched = patched.replace(
+                    /\}\s*\)\s*;?\s*$/,
+                    `  environments: ${envJson},\n});\n`,
+                  );
+                }
+              } else {
+                patched = replaceConfigBlock(patched, "environments", null).updated;
+              }
+            }
+            nextRaw = patched;
+          } else {
+            nextRaw = [
+              'import { defineConfig } from "@qakit-pw/core";',
+              "",
+              `export default defineConfig(${JSON.stringify({ apps: appsCopy, ...(Object.keys(envsCopy).length ? { environments: envsCopy } : {}) }, null, 2)});`,
+              "",
+            ].join("\n");
+          }
+        }
+        if (typeof nextRaw !== "string" || !nextRaw.trim()) {
+          sendJson(res, 400, { error: "rawConfig or patch is required." });
+          return;
+        }
+        const prevRaw = await fs.readFile(safeCfg, "utf8").catch(() => "");
+        await fs.writeFile(safeCfg, nextRaw, "utf8");
+        try {
+          const reloadedRt = await loadQakitConfig(safeCfg);
+          Object.assign(runtime, reloadedRt);
+          sendJson(res, 200, { saved: true, reloaded: true });
+        } catch (err) {
+          if (prevRaw) await fs.writeFile(safeCfg, prevRaw, "utf8");
+          sendJson(res, 400, {
+            error: `Config reload failed (reverted): ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
         return;
       }
 
@@ -989,8 +1364,50 @@ export async function startStudioServer(
       }
 
       if (req.method === "DELETE" && pathname === "/api/reports") {
-        await history.clear();
-        sendJson(res, 200, { cleared: true });
+        const id = urlObj.searchParams.get("id");
+        if (id) {
+          const removed = await history.remove(id);
+          sendJson(res, 200, { removed, id });
+        } else {
+          await history.clear();
+          sendJson(res, 200, { cleared: true });
+        }
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/reports/json") {
+        const id = urlObj.searchParams.get("id") ?? "";
+        const records = await history.list();
+        const found = records.find((r) => r.id === id);
+        if (!found) {
+          sendJson(res, 404, { error: "Report record not found." });
+          return;
+        }
+        const safeName = found.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24) || "report";
+        res.writeHead(200, {
+          "content-type": "application/json; charset=utf-8",
+          "content-disposition": `attachment; filename="qakit-report-${safeName}.json"`,
+          "cache-control": "no-store",
+        });
+        res.end(formatJsonReport(found.result));
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/reports/junit") {
+        const id = urlObj.searchParams.get("id") ?? "";
+        const records = await history.list();
+        const found = records.find((r) => r.id === id);
+        if (!found) {
+          sendJson(res, 404, { error: "Report record not found." });
+          return;
+        }
+        const safeName = found.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24) || "report";
+        res.writeHead(200, {
+          "content-type": "application/xml; charset=utf-8",
+          "content-disposition": `attachment; filename="qakit-junit-${safeName}.xml"`,
+          "cache-control": "no-store",
+        });
+        res.end(formatJunitXmlReport(found.result));
         return;
       }
 
@@ -1049,21 +1466,61 @@ export async function startStudioServer(
         let reportUrl: string | undefined;
         if (body.generateHtml !== false) {
           const allureCli = resolveAllureCliScript(runtime.workspaceRoot);
-          if (!allureCli) {
-            sendJson(res, 422, {
-              error:
-                'Optional package "allure" is not installed. Run "npm i -D allure" (or "npx allure serve .qakit/allure-results") to generate Official Allure 3 HTML reports.',
-              relativeDir: ".qakit/allure-results",
-              command: "npx allure serve .qakit/allure-results",
-            });
-            return;
-          }
           await fs.rm(reportDir, { recursive: true, force: true });
-          await execFileAsync(
-            process.execPath,
-            [allureCli, "awesome", resultsDir, "--output", reportDir, "--report-name", found.name],
-            { cwd: runtime.workspaceRoot, timeout: 45_000, windowsHide: true },
-          );
+          const allureArgs = [
+            "awesome",
+            resultsDir,
+            "--output",
+            reportDir,
+            "--report-name",
+            found.name,
+          ];
+          if (allureCli) {
+            await execFileAsync(process.execPath, [allureCli, ...allureArgs], {
+              cwd: runtime.workspaceRoot,
+              timeout: 45_000,
+              windowsHide: true,
+            });
+          } else {
+            const npxCandidates = [
+              path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npx-cli.js"),
+              path.join(
+                path.dirname(process.execPath),
+                "..",
+                "lib",
+                "node_modules",
+                "npm",
+                "bin",
+                "npx-cli.js",
+              ),
+            ];
+            let npxCli: string | undefined;
+            for (const candidate of npxCandidates) {
+              try {
+                await fs.access(candidate);
+                npxCli = candidate;
+                break;
+              } catch {
+                // Try next npx-cli location
+              }
+            }
+            try {
+              if (!npxCli) throw new Error("npx-cli.js not found");
+              await execFileAsync(process.execPath, [npxCli, "--yes", "allure", ...allureArgs], {
+                cwd: runtime.workspaceRoot,
+                timeout: 90_000,
+                windowsHide: true,
+              });
+            } catch {
+              sendJson(res, 422, {
+                error:
+                  'Optional package "allure" is not installed and npx fallback failed. Run "npm i -D allure" (or "npx allure serve .qakit/allure-results") to generate Official Allure 3 HTML reports.',
+                relativeDir: ".qakit/allure-results",
+                command: "npx allure serve .qakit/allure-results",
+              });
+              return;
+            }
+          }
           reportUrl = `/allure-report/index.html?v=${Date.now()}`;
         }
 
@@ -1197,10 +1654,182 @@ export const ${exportName} = defineAction({
         return;
       }
 
+      if (req.method === "POST" && pathname === "/api/assets/duplicate") {
+        const body = await readJsonBody<{ from?: string; to?: string }>(req);
+        if (!body.from || !body.to) {
+          sendJson(res, 400, { error: "from and to are required." });
+          return;
+        }
+        const isAllowedAsset = (p: string) =>
+          /\.(ya?ml|suite\.json|data\.(js|ts|mjs))$/i.test(p) &&
+          !/(^|[\\/])(\.git|node_modules|\.qakit|\.env(\..*)?|qakit\.config\.[^\\/]+|package\.json)([\\/]|$)/i.test(
+            p,
+          );
+        if (!isAllowedAsset(body.from) || !isAllowedAsset(body.to)) {
+          sendJson(res, 400, {
+            error:
+              "Only workspace test (*.yaml), suite (*.suite.json), and data (*.data.js/ts/mjs) files can be duplicated.",
+          });
+          return;
+        }
+        const fromAbs = resolveSafePath(runtime.workspaceRoot, body.from);
+        const toAbs = resolveSafePath(runtime.workspaceRoot, body.to);
+        const exists = await fs
+          .access(toAbs)
+          .then(() => true)
+          .catch(() => false);
+        if (exists) {
+          sendJson(res, 409, { error: `Destination "${body.to}" already exists.` });
+          return;
+        }
+        await fs.mkdir(path.dirname(toAbs), { recursive: true });
+        await fs.copyFile(fromAbs, toAbs);
+        sendJson(res, 200, { duplicated: true, to: body.to });
+        return;
+      }
+
+      // --- Ad-hoc API Request Runner (Postman-style Send) ---
+      if (req.method === "POST" && pathname === "/api/api-send") {
+        const body = await readJsonBody<{
+          appId?: string;
+          env?: string;
+          testPath?: string;
+          method?: string;
+          url?: string;
+          pathParams?: Record<string, string | number>;
+          params?: Record<string, string | number | boolean>;
+          headers?: Record<string, string>;
+          auth?: {
+            type?: string;
+            token?: string;
+            username?: string;
+            password?: string;
+            headerName?: string;
+            value?: string;
+          };
+          body?: unknown;
+          form?: Record<string, string | number | boolean>;
+          multipart?: Record<string, string | number | boolean>;
+          timeoutMs?: number;
+          maxRedirects?: number;
+        }>(req);
+        const appCfg =
+          (body.appId && runtime.config.apps[body.appId]) || Object.values(runtime.config.apps)[0];
+        const envCfg = body.env ? runtime.config.environments?.[body.env] : undefined;
+        const envApp = body.appId ? envCfg?.apps?.[body.appId] : undefined;
+        const baseURL = envApp?.baseUrl ?? appCfg?.baseUrl ?? "http://127.0.0.1";
+        const envVars = await runtime.resolveEnvVars(body.env);
+        let dataCtx: Record<string, unknown> = {};
+        if (body.testPath) {
+          try {
+            const loadedAsset = await loadYamlTestAsset(runtime.workspaceRoot, body.testPath);
+            const dataRef = loadedAsset.testCases[0]?.data;
+            if (dataRef) {
+              dataCtx = await loadDataModule(runtime.workspaceRoot, dataRef, loadedAsset.filePath);
+            }
+          } catch {
+            // Best-effort data resolution
+          }
+        }
+        const resolvedReq = resolveTemplateValue(
+          {
+            url: body.url ?? "/",
+            pathParams: body.pathParams,
+            params: body.params,
+            headers: body.headers,
+            auth: body.auth,
+            body: body.body,
+            form: body.form,
+            multipart: body.multipart,
+          },
+          { data: dataCtx, vars: {}, env: envVars },
+          { filePath: runtime.configPath, stepIndex: 0, actionId: "api.request" },
+        ) as typeof body;
+        let resolvedUrl = resolvedReq.url ?? "/";
+        if (resolvedReq.pathParams) {
+          for (const [key, val] of Object.entries(resolvedReq.pathParams)) {
+            const encoded = encodeURIComponent(String(val));
+            resolvedUrl = resolvedUrl
+              .replaceAll(`{${key}}`, encoded)
+              .replace(
+                new RegExp(`:${key.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}(?=/|$|\\?)`, "g"),
+                encoded,
+              );
+          }
+        }
+        const mergedHeaders: Record<string, string> = { ...(resolvedReq.headers ?? {}) };
+        if (resolvedReq.auth?.type && resolvedReq.auth.type !== "none") {
+          if (resolvedReq.auth.type === "bearer" && resolvedReq.auth.token) {
+            mergedHeaders.Authorization ??= `Bearer ${resolvedReq.auth.token}`;
+          } else if (resolvedReq.auth.type === "basic" && resolvedReq.auth.username !== undefined) {
+            const creds = Buffer.from(
+              `${resolvedReq.auth.username}:${resolvedReq.auth.password ?? ""}`,
+            ).toString("base64");
+            mergedHeaders.Authorization ??= `Basic ${creds}`;
+          } else if (resolvedReq.auth.type === "apikey" && resolvedReq.auth.value) {
+            mergedHeaders[resolvedReq.auth.headerName?.trim() || "X-Api-Key"] ??=
+              resolvedReq.auth.value;
+          }
+        }
+        const started = Date.now();
+        const apiCtx = await playwrightRequest.newContext({ baseURL });
+        try {
+          const resp = await apiCtx.fetch(resolvedUrl, {
+            method: (body.method ?? "GET").toUpperCase(),
+            headers: Object.keys(mergedHeaders).length > 0 ? mergedHeaders : undefined,
+            params: resolvedReq.params,
+            data: resolvedReq.body,
+            form: resolvedReq.form,
+            multipart: resolvedReq.multipart,
+            timeout: body.timeoutMs ?? 15_000,
+            maxRedirects: body.maxRedirects,
+          });
+          const rawText = await resp.text();
+          const respHeaders = resp.headers();
+          let parsedBody: unknown = rawText;
+          if ((respHeaders["content-type"] ?? "").includes("application/json") && rawText.trim()) {
+            try {
+              parsedBody = JSON.parse(rawText);
+            } catch {
+              parsedBody = rawText;
+            }
+          }
+          sendJson(res, 200, {
+            status: resp.status(),
+            statusText: resp.statusText(),
+            durationMs: Date.now() - started,
+            headers: respHeaders,
+            body: parsedBody,
+            rawText,
+          });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: err instanceof Error ? err.message : String(err),
+            durationMs: Date.now() - started,
+          });
+        } finally {
+          await apiCtx.dispose();
+        }
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/run/cancel") {
+        const body = await readJsonBody<{ runId?: string }>(req);
+        if (body.runId && activeRuns.has(body.runId)) {
+          activeRuns.get(body.runId)?.abort();
+          sendJson(res, 200, { cancelled: true, runId: body.runId });
+        } else {
+          for (const ac of activeRuns.values()) ac.abort();
+          sendJson(res, 200, { cancelled: activeRuns.size > 0 });
+        }
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/api/run/stream") {
         const body = await readJsonBody<{
           path: string;
           caseIndex?: number;
+          stepRange?: { from?: number; to?: number };
           env?: string;
           workers?: number;
           tags?: string[];
@@ -1220,10 +1849,18 @@ export const ${exportName} = defineAction({
           connection: "keep-alive",
         });
 
+        const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const ac = new AbortController();
+        activeRuns.set(runId, ac);
+        res.on("close", () => {
+          if (!res.writableEnded) ac.abort();
+        });
+
         const sendEvent = (eventName: string, data: unknown) => {
           if (res.writableEnded || res.destroyed) return;
           res.write(`event: ${eventName}\ndata: ${JSON.stringify(redactSecrets(data))}\n\n`);
         };
+        sendEvent("run-meta", { runId });
 
         const onEvent = (evt: RunEvent) => sendEvent("run-event", evt);
 
@@ -1251,6 +1888,7 @@ export const ${exportName} = defineAction({
             screenshotOnFailure: body.screenshotOnFailure ?? true,
             screenshotEveryStep: Boolean(body.screenshotEveryStep),
             trace: safeTrace,
+            signal: ac.signal,
             onEvent,
           };
           const stat = await fs.stat(safeTarget).catch(() => null);
@@ -1278,6 +1916,7 @@ export const ${exportName} = defineAction({
             const results = await runTestAssetFile(runtime, safeTarget, {
               ...runOpts,
               ...(body.caseIndex !== undefined ? { caseIndex: body.caseIndex } : {}),
+              ...(body.stepRange ? { stepRange: body.stepRange } : {}),
             });
             if (results.length === 1 && results[0]) {
               await history.append(results[0]);
@@ -1304,6 +1943,7 @@ export const ${exportName} = defineAction({
             error: err instanceof Error ? err.message : String(err),
           });
         } finally {
+          activeRuns.delete(runId);
           if (!res.writableEnded && !res.destroyed) {
             res.end();
           }

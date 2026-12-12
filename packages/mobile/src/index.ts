@@ -159,7 +159,54 @@ export class AppiumSessionClient {
   async isDisplayed(sessionId: string, elementId: string): Promise<boolean> {
     const sid = encodeURIComponent(sessionId);
     const eid = encodeURIComponent(elementId);
-    return Boolean(await this.call<boolean>("GET", `/session/${sid}/element/${eid}/displayed`));
+    try {
+      return Boolean(await this.call<boolean>("GET", `/session/${sid}/element/${eid}/displayed`));
+    } catch {
+      const rect = await this.call<{ width?: number; height?: number }>(
+        "GET",
+        `/session/${sid}/element/${eid}/rect`,
+      ).catch(() => null);
+      return Boolean(rect && (rect.width ?? 0) > 0 && (rect.height ?? 0) > 0);
+    }
+  }
+
+  async getPageSource(sessionId: string): Promise<string> {
+    const sid = encodeURIComponent(sessionId);
+    return this.call<string>("GET", `/session/${sid}/source`);
+  }
+
+  async tapAt(sessionId: string, x: number, y: number): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    await this.call("POST", `/session/${sid}/actions`, {
+      actions: [
+        {
+          type: "pointer",
+          id: "finger1",
+          parameters: { pointerType: "touch" },
+          actions: [
+            { type: "pointerMove", duration: 0, x: Math.round(x), y: Math.round(y) },
+            { type: "pointerDown", button: 0 },
+            { type: "pause", duration: 50 },
+            { type: "pointerUp", button: 0 },
+          ],
+        },
+      ],
+    });
+  }
+
+  async pressKeyCode(sessionId: string, keycode: number): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    await this.call("POST", `/session/${sid}/appium/device/press_keycode`, { keycode });
+  }
+
+  async acceptAlert(sessionId: string): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    await this.call("POST", `/session/${sid}/alert/accept`, {});
+  }
+
+  async dismissAlert(sessionId: string): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    await this.call("POST", `/session/${sid}/alert/dismiss`, {});
   }
 
   async findElementWithWait(
@@ -926,9 +973,90 @@ export function createMobileActions(options: MobilePluginOptions = {}): ActionDe
     },
   });
 
+  const getPageSource = defineAction({
+    id: "mobile.getPageSource",
+    scope: "global",
+    capability: "mobile",
+    label: "Mobile Page Source (XML)",
+    riskLevel: "safe",
+    description: "Retrieve the current native mobile UI hierarchy XML source from Appium.",
+    inputSchema: z.object({}),
+    async run(ctx) {
+      const sid = requireSessionId(ctx);
+      const xml = await client.getPageSource(sid);
+      return { sessionId: sid, xml };
+    },
+  });
+
+  const tapAt = defineAction({
+    id: "mobile.tapAt",
+    scope: "global",
+    capability: "mobile",
+    label: "Tap Coordinates",
+    riskLevel: "safe",
+    description: "Tap exact screen coordinates (x, y) via W3C touch pointer action.",
+    inputSchema: z.object({
+      x: z.number().nonnegative(),
+      y: z.number().nonnegative(),
+    }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx);
+      await client.tapAt(sid, input.x, input.y);
+      return { tappedAt: { x: input.x, y: input.y } };
+    },
+  });
+
+  const pressKeyCode = defineAction({
+    id: "mobile.pressKeyCode",
+    scope: "global",
+    capability: "mobile",
+    label: "Press Android KeyCode",
+    riskLevel: "safe",
+    description: "Send an Android hardware keycode (e.g. 66=Enter, 4=Back, 3=Home).",
+    inputSchema: z.object({
+      keycode: z.number().int().nonnegative(),
+    }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx);
+      await client.pressKeyCode(sid, input.keycode);
+      return { keycode: input.keycode };
+    },
+  });
+
+  const acceptAlert = defineAction({
+    id: "mobile.acceptAlert",
+    scope: "global",
+    capability: "mobile",
+    label: "Accept Mobile Alert",
+    riskLevel: "safe",
+    description: "Accept the currently displayed native mobile alert/permission dialog.",
+    inputSchema: z.object({}),
+    async run(ctx) {
+      const sid = requireSessionId(ctx);
+      await client.acceptAlert(sid);
+      return { accepted: true };
+    },
+  });
+
+  const dismissAlert = defineAction({
+    id: "mobile.dismissAlert",
+    scope: "global",
+    capability: "mobile",
+    label: "Dismiss Mobile Alert",
+    riskLevel: "safe",
+    description: "Dismiss the currently displayed native mobile alert/permission dialog.",
+    inputSchema: z.object({}),
+    async run(ctx) {
+      const sid = requireSessionId(ctx);
+      await client.dismissAlert(sid);
+      return { dismissed: true };
+    },
+  });
+
   return [
     startSession,
     tap,
+    tapAt,
     fill,
     clear,
     assertText,
@@ -938,11 +1066,15 @@ export function createMobileActions(options: MobilePluginOptions = {}): ActionDe
     waitForHidden,
     getText,
     getAttribute,
+    getPageSource,
     swipe,
     scrollToElement,
     longPress,
     back,
+    pressKeyCode,
     hideKeyboard,
+    acceptAlert,
+    dismissAlert,
     getContexts,
     switchContext,
     launchApp,
