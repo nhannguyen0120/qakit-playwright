@@ -43,7 +43,11 @@ jobs:
         run: pnpm audit --audit-level=moderate
 
       - name: Snyk Security Scan (optional if SNYK_TOKEN is set)
-        if: ${{ secrets.SNYK_TOKEN != '' }}
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-        run: npx --yes snyk test --all-projects --severity-threshold=high
+        run: |
+          if [ -n "${SNYK_TOKEN:-}" ]; then
+            npx --yes snyk test --all-projects --severity-threshold=high
+          else
+            echo "SNYK_TOKEN not configured; skipping Snyk scan."
+          fi
