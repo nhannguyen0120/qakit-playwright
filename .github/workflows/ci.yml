@@ -39,5 +39,11 @@ jobs:
       - name: Run Multi-App E2E Demo
         run: pnpm --filter @qakit-pw/example-multi-app-demo demo
 
-      - name: Security Audit
+      - name: Security Audit (pnpm)
         run: pnpm audit --audit-level=moderate
+
+      - name: Snyk Security Scan (optional if SNYK_TOKEN is set)
+        if: ${{ secrets.SNYK_TOKEN != '' }}
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: npx --yes snyk test --all-projects --severity-threshold=high

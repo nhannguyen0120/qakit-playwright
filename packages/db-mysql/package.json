@@ -1,6 +1,6 @@
 {
   "name": "@qakit-pw/db-mysql",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Strictly read-only MySQL database adapter for qakit test assertions.",
   "license": "Apache-2.0",
   "type": "module",

@@ -1,6 +1,6 @@
 {
   "name": "@qakit-pw/mobile",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Optional mobile app testing plugin for qakit using the Appium 2 W3C WebDriver protocol (Android UiAutomator2 & iOS XCUITest).",
   "license": "Apache-2.0",
   "type": "module",

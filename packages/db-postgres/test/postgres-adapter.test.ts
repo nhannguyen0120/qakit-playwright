@@ -15,4 +15,19 @@ describe("ReadOnlyPostgresAdapter", () => {
       await adapter.close();
     }
   });
+
+  it("rejects raw and URL-encoded NUL bytes in connection options", () => {
+    expect(() => new ReadOnlyPostgresAdapter({ user: "bad\0user", database: "demo" })).toThrow(
+      /NUL byte/,
+    );
+    expect(() => new ReadOnlyPostgresAdapter({ password: "bad\0pass", database: "demo" })).toThrow(
+      /NUL byte/,
+    );
+    expect(
+      () =>
+        new ReadOnlyPostgresAdapter({
+          connectionString: "postgres://user%00@127.0.0.1:5432/demo",
+        }),
+    ).toThrow(/NUL byte/);
+  });
 });

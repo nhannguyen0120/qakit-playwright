@@ -1,6 +1,6 @@
 {
   "name": "@qakit-pw/perf",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Optional performance testing plugin for qakit: Playwright Core Web Vitals, Lighthouse CLI, and Grafana k6 HTTP load testing with safety caps.",
   "license": "Apache-2.0",
   "type": "module",

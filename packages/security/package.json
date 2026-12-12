@@ -1,6 +1,6 @@
 {
   "name": "@qakit-pw/security",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Optional security testing plugin for qakit: Playwright passive OWASP checks (headers, cookies, CORS) and ProjectDiscovery Nuclei DAST with strict allowlist & safe tag guards.",
   "license": "Apache-2.0",
   "type": "module",

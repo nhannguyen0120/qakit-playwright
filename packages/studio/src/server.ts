@@ -74,13 +74,24 @@ function resolveTraceViewerDir(): string {
 }
 
 let cachedAllureCliPath: string | undefined;
-function resolveAllureCliScript(): string {
+function resolveAllureCliScript(workspaceRoot?: string): string | undefined {
   if (cachedAllureCliPath) return cachedAllureCliPath;
-  const req = createRequire(import.meta.url);
-  const allureMain = req.resolve("allure");
-  // allure main is `<pkg>/dist/index.js`, CLI is `<pkg>/cli.js`
-  cachedAllureCliPath = path.resolve(path.dirname(allureMain), "..", "cli.js");
-  return cachedAllureCliPath;
+  const roots = [import.meta.url];
+  if (workspaceRoot) {
+    roots.push(path.join(workspaceRoot, "package.json"));
+  }
+  for (const root of roots) {
+    try {
+      const req = createRequire(root);
+      const allureMain = req.resolve("allure");
+      // allure main is `<pkg>/dist/index.js`, CLI is `<pkg>/cli.js`
+      cachedAllureCliPath = path.resolve(path.dirname(allureMain), "..", "cli.js");
+      return cachedAllureCliPath;
+    } catch {
+      // Try next resolution root
+    }
+  }
+  return undefined;
 }
 
 function flattenKeys(obj: unknown, prefix = ""): string[] {
@@ -1037,8 +1048,17 @@ export async function startStudioServer(
 
         let reportUrl: string | undefined;
         if (body.generateHtml !== false) {
+          const allureCli = resolveAllureCliScript(runtime.workspaceRoot);
+          if (!allureCli) {
+            sendJson(res, 422, {
+              error:
+                'Optional package "allure" is not installed. Run "npm i -D allure" (or "npx allure serve .qakit/allure-results") to generate Official Allure 3 HTML reports.',
+              relativeDir: ".qakit/allure-results",
+              command: "npx allure serve .qakit/allure-results",
+            });
+            return;
+          }
           await fs.rm(reportDir, { recursive: true, force: true });
-          const allureCli = resolveAllureCliScript();
           await execFileAsync(
             process.execPath,
             [allureCli, "awesome", resultsDir, "--output", reportDir, "--report-name", found.name],

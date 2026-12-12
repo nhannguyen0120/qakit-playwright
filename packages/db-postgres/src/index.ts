@@ -27,6 +27,25 @@ export class ReadOnlyPostgresAdapter implements DbAdapter {
 
   constructor(options: ReadOnlyPostgresOptions) {
     const { logger, timeoutMs, maxRows, options: pgOptions, ...poolConfig } = options;
+    for (const val of [
+      poolConfig.connectionString,
+      poolConfig.user,
+      poolConfig.password,
+      poolConfig.database,
+      poolConfig.host,
+      poolConfig.application_name,
+      pgOptions,
+    ]) {
+      if (typeof val === "string" && val.includes("\0")) {
+        throw new Error("Invalid PostgreSQL connection option: NUL byte is not permitted.");
+      }
+    }
+    if (
+      typeof poolConfig.connectionString === "string" &&
+      /%00/i.test(poolConfig.connectionString)
+    ) {
+      throw new Error("Invalid PostgreSQL connectionString: encoded NUL byte is not permitted.");
+    }
     this.logger = logger ?? new QakitLogger("silent");
     this.timeoutMs = Math.max(100, Math.min(300_000, Math.trunc(timeoutMs ?? 10_000)));
     this.maxRows = maxRows ?? 1000;

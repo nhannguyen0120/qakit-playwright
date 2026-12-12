@@ -1,6 +1,6 @@
 {
   "name": "@qakit-pw/studio",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Local zero-build Visual Testing Studio for qakit with Folder Tree, Codegen-to-YAML, Read-Only SQL Explorer, Allure 3, and Playwright Trace Viewer.",
   "license": "Apache-2.0",
   "type": "module",
@@ -42,7 +42,6 @@
   },
   "dependencies": {
     "@qakit-pw/core": "workspace:*",
-    "allure": "^3.33.0",
     "playwright": "^1.65.2",
     "yaml": "^2.9.1"
   },

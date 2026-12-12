@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   publish:
@@ -34,4 +35,4 @@ jobs:
         run: echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > ~/.npmrc
 
       - name: Publish public packages to npm
-        run: pnpm -r --filter "!@qakit-pw/example-*" publish --access public --no-git-checks
+        run: pnpm -r --filter "!@qakit-pw/example-*" publish --access public --provenance --no-git-checks
