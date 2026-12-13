@@ -25,6 +25,7 @@ export interface K6LoadSummary {
   avgMs: number;
   rps?: number;
   errorRate: number;
+  rawSummaryJson?: string;
 }
 
 export interface LighthouseSummary {
@@ -32,16 +33,21 @@ export interface LighthouseSummary {
   performanceScore: number;
   accessibilityScore?: number;
   seoScore?: number;
+  bestPracticesScore?: number;
   lcpMs?: number;
   cls?: number;
   tbtMs?: number;
+  rawJson?: string;
+  rawHtml?: string;
 }
 
 export interface PerfPluginOptions {
-  /** Maximum virtual users permitted per k6 run (default: 50). */
+  /** Maximum virtual users permitted per k6 run (default: 50, or limits.perf.k6.maxVus). */
   readonly maxVus?: number;
-  /** Maximum load duration in seconds permitted per k6 run (default: 60). */
+  /** Maximum load duration in seconds permitted per k6 run (default: 120, or limits.perf.k6.maxDurationSec). */
   readonly maxDurationSec?: number;
+  /** Maximum RPS for arrival-rate scenarios (default: 200, or limits.perf.k6.maxRps). */
+  readonly maxRps?: number;
   /** Injectable k6 runner for deterministic testing without requiring k6 binary. */
   readonly runK6?: (args: {
     url: string;
@@ -51,11 +57,25 @@ export interface PerfPluginOptions {
     vus: number;
     durationSec: number;
     stages?: ReadonlyArray<{ duration: string; target: number }>;
+    scenarios?: Record<string, unknown>;
+    requests?: ReadonlyArray<{
+      method: string;
+      url: string;
+      headers?: Record<string, string>;
+      body?: string;
+    }>;
+    checks?: ReadonlyArray<{ name: string; status?: number; bodyIncludes?: string }>;
+    thresholds?: Record<string, string[]>;
   }) => Promise<K6LoadSummary>;
   /** Injectable Lighthouse runner for deterministic testing. */
   readonly runLighthouse?: (args: {
     url: string;
     formFactor?: "mobile" | "desktop";
+    categories?: string[];
+    onlyAudits?: string[];
+    extraHeaders?: Record<string, string>;
+    throttlingMethod?: "devtools" | "simulate" | "provided";
+    outputFormats?: Array<"json" | "html">;
   }) => Promise<LighthouseSummary>;
 }
 
@@ -66,7 +86,16 @@ async function defaultRunK6(args: {
   body?: string;
   vus: number;
   durationSec: number;
-  stages?: Array<{ duration: string; target: number }>;
+  stages?: ReadonlyArray<{ duration: string; target: number }>;
+  scenarios?: Record<string, unknown>;
+  requests?: ReadonlyArray<{
+    method: string;
+    url: string;
+    headers?: Record<string, string>;
+    body?: string;
+  }>;
+  checks?: ReadonlyArray<{ name: string; status?: number; bodyIncludes?: string }>;
+  thresholds?: Record<string, string[]>;
 }): Promise<K6LoadSummary> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "qakit-k6-"));
   const scriptFile = path.join(tmpDir, "load.js");
@@ -79,17 +108,37 @@ async function defaultRunK6(args: {
     vus: args.vus,
     duration: `${args.durationSec}s`,
     stages: args.stages ?? null,
+    scenarios: args.scenarios ?? null,
+    requests: args.requests ?? null,
+    checks: args.checks ?? null,
+    thresholds: args.thresholds ?? null,
   });
 
   const script = `import http from "k6/http";
 import { check } from "k6";
 const CFG = ${cfg};
-export const options = CFG.stages && CFG.stages.length > 0
-  ? { stages: CFG.stages }
-  : { vus: CFG.vus, duration: CFG.duration };
+export const options = {
+  ...(CFG.scenarios ? { scenarios: CFG.scenarios } : (CFG.stages && CFG.stages.length > 0 ? { stages: CFG.stages } : { vus: CFG.vus, duration: CFG.duration })),
+  ...(CFG.thresholds ? { thresholds: CFG.thresholds } : {}),
+};
 export default function () {
-  const res = http.request(CFG.method, CFG.url, CFG.body, { headers: CFG.headers, redirects: 0 });
-  check(res, { "status < 400": (r) => r.status >= 200 && r.status < 400 });
+  const targets = CFG.requests && CFG.requests.length > 0
+    ? CFG.requests
+    : [{ method: CFG.method, url: CFG.url, headers: CFG.headers, body: CFG.body }];
+  for (const t of targets) {
+    const res = http.request(t.method, t.url, t.body ?? null, { headers: t.headers ?? CFG.headers, redirects: 0 });
+    const rules = { "status < 400": (r) => r.status >= 200 && r.status < 400 };
+    if (CFG.checks) {
+      for (const c of CFG.checks) {
+        rules[c.name] = (r) => {
+          if (c.status !== undefined && r.status !== c.status) return false;
+          if (c.bodyIncludes && !(r.body || "").includes(c.bodyIncludes)) return false;
+          return true;
+        };
+      }
+    }
+    check(res, rules);
+  }
 }
 `;
 
@@ -100,7 +149,8 @@ export default function () {
       timeout: (args.durationSec + 30) * 1000,
       windowsHide: true,
     });
-    const raw = JSON.parse(await fs.readFile(summaryFile, "utf8")) as {
+    const rawText = await fs.readFile(summaryFile, "utf8");
+    const raw = JSON.parse(rawText) as {
       metrics?: {
         http_reqs?: { count?: number; rate?: number };
         http_req_duration?: { "p(95)"?: number; "p(99)"?: number; avg?: number };
@@ -120,6 +170,7 @@ export default function () {
       avgMs: Math.round((raw.metrics?.http_req_duration?.avg ?? 0) * 100) / 100,
       ...(rpsVal !== undefined ? { rps: Math.round(rpsVal * 100) / 100 } : {}),
       errorRate: raw.metrics?.http_req_failed?.value ?? 0,
+      rawSummaryJson: rawText,
     };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
@@ -141,34 +192,53 @@ export default function () {
 async function defaultRunLighthouse(args: {
   url: string;
   formFactor?: "mobile" | "desktop";
+  categories?: string[];
+  onlyAudits?: string[];
+  extraHeaders?: Record<string, string>;
+  throttlingMethod?: "devtools" | "simulate" | "provided";
+  outputFormats?: Array<"json" | "html">;
 }): Promise<LighthouseSummary> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "qakit-lh-"));
-  const reportFile = path.join(tmpDir, "report.json");
+  const baseOut = path.join(tmpDir, "report");
+  const formats = args.outputFormats?.length ? args.outputFormats : ["json"];
   const formFactor = args.formFactor ?? "desktop";
+  const cats = args.categories?.length ? args.categories : ["performance", "accessibility", "seo"];
   try {
-    await execFileAsync(
-      "lighthouse",
-      [
-        args.url,
-        "--output=json",
-        `--output-path=${reportFile}`,
-        "--quiet",
-        "--only-categories=performance,accessibility,seo",
-        `--form-factor=${formFactor}`,
-        ...(formFactor === "desktop" ? ["--screenEmulation.disabled"] : []),
-        "--chrome-flags=--headless --no-sandbox",
-      ],
-      {
-        shell: false,
-        timeout: 90_000,
-        windowsHide: true,
-      },
-    );
-    const parsed = JSON.parse(await fs.readFile(reportFile, "utf8")) as {
+    const cliArgs = [
+      args.url,
+      ...formats.map((f) => `--output=${f}`),
+      `--output-path=${baseOut}`,
+      "--quiet",
+      `--only-categories=${cats.join(",")}`,
+      `--form-factor=${formFactor}`,
+      ...(formFactor === "desktop" ? ["--screenEmulation.disabled"] : []),
+      ...(args.onlyAudits?.length ? [`--only-audits=${args.onlyAudits.join(",")}`] : []),
+      ...(args.throttlingMethod ? [`--throttling-method=${args.throttlingMethod}`] : []),
+      ...(args.extraHeaders && Object.keys(args.extraHeaders).length > 0
+        ? [`--extra-headers=${JSON.stringify(args.extraHeaders)}`]
+        : []),
+      "--chrome-flags=--headless --no-sandbox",
+    ];
+    await execFileAsync("lighthouse", cliArgs, {
+      shell: false,
+      timeout: 90_000,
+      windowsHide: true,
+    });
+    const jsonFile =
+      formats.length === 1 && formats[0] === "json" ? `${baseOut}` : `${baseOut}.report.json`;
+    const htmlFile = `${baseOut}.report.html`;
+    const rawJson = await fs
+      .readFile(jsonFile, "utf8")
+      .catch(async () => fs.readFile(`${baseOut}.json`, "utf8"));
+    const rawHtml = formats.includes("html")
+      ? await fs.readFile(htmlFile, "utf8").catch(() => undefined)
+      : undefined;
+    const parsed = JSON.parse(rawJson) as {
       categories?: {
         performance?: { score?: number };
         accessibility?: { score?: number };
         seo?: { score?: number };
+        "best-practices"?: { score?: number };
       };
       audits?: {
         "largest-contentful-paint"?: { numericValue?: number };
@@ -178,14 +248,18 @@ async function defaultRunLighthouse(args: {
     };
     const accScore = parsed.categories?.accessibility?.score;
     const seoScore = parsed.categories?.seo?.score;
+    const bpScore = parsed.categories?.["best-practices"]?.score;
     return {
       url: args.url,
       performanceScore: Math.round((parsed.categories?.performance?.score ?? 0) * 100),
       ...(accScore !== undefined ? { accessibilityScore: Math.round(accScore * 100) } : {}),
       ...(seoScore !== undefined ? { seoScore: Math.round(seoScore * 100) } : {}),
+      ...(bpScore !== undefined ? { bestPracticesScore: Math.round(bpScore * 100) } : {}),
       lcpMs: parsed.audits?.["largest-contentful-paint"]?.numericValue,
       cls: parsed.audits?.["cumulative-layout-shift"]?.numericValue,
       tbtMs: parsed.audits?.["total-blocking-time"]?.numericValue,
+      rawJson,
+      ...(rawHtml ? { rawHtml } : {}),
     };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
@@ -243,7 +317,16 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
       maxLcpMs: z.number().positive().optional(),
       maxCls: z.number().min(0).optional(),
       maxInpMs: z.number().positive().optional(),
+      maxTbtMs: z.number().positive().optional(),
       maxLoadMs: z.number().positive().optional(),
+      networkProfile: z.enum(["none", "slow3g", "4g"]).optional(),
+      cpuSlowdown: z.number().int().min(1).max(8).optional(),
+      resourceBudgets: z
+        .object({
+          maxRequests: z.number().int().positive().optional(),
+          maxBytes: z.number().int().positive().optional(),
+        })
+        .optional(),
     }),
     async run(ctx, input) {
       if (!ctx.ui) {
@@ -253,6 +336,32 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
           actionId: "perf.webVitals",
           hint: "Run `ui.goto` before calling `perf.webVitals`.",
         });
+      }
+      if ((input.networkProfile && input.networkProfile !== "none") || input.cpuSlowdown) {
+        try {
+          const cdp = await ctx.ui.context.newCDPSession(ctx.ui.page);
+          if (input.networkProfile === "slow3g") {
+            await cdp.send("Network.emulateNetworkConditions", {
+              offline: false,
+              latency: 400,
+              downloadThroughput: (400 * 1024) / 8,
+              uploadThroughput: (400 * 1024) / 8,
+            });
+          } else if (input.networkProfile === "4g") {
+            await cdp.send("Network.emulateNetworkConditions", {
+              offline: false,
+              latency: 40,
+              downloadThroughput: (4 * 1024 * 1024) / 8,
+              uploadThroughput: (1.5 * 1024 * 1024) / 8,
+            });
+          }
+          if (input.cpuSlowdown && input.cpuSlowdown > 1) {
+            await cdp.send("Emulation.setCPUThrottlingRate", { rate: input.cpuSlowdown });
+          }
+          await cdp.detach().catch(() => {});
+        } catch {
+          // Non-Chromium engines do not expose CDP; ignore gracefully
+        }
       }
       const metrics = await ctx.ui.page.evaluate(async () => {
         const nav = performance.getEntriesByType("navigation")[0] as
@@ -305,6 +414,21 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
           // unsupported observer type
         }
 
+        let tbtMs = 0;
+        try {
+          for (const lt of performance.getEntriesByType("longtask")) {
+            if (lt.duration > 50) tbtMs += Math.round(lt.duration - 50);
+          }
+        } catch {
+          // unsupported
+        }
+        const resources = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+        const resourceRequests = resources.length;
+        const resourceBytes = resources.reduce(
+          (acc, r) => acc + (r.transferSize || r.encodedBodySize || 0),
+          0,
+        );
+
         return {
           ttfbMs: nav ? Math.round(nav.responseStart - nav.requestStart) : 0,
           domContentLoadedMs: nav ? Math.round(nav.domContentLoadedEventEnd) : 0,
@@ -313,6 +437,9 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
           lcpMs,
           cls: Math.round(cls * 1000) / 1000,
           inpMs,
+          tbtMs,
+          resourceRequests,
+          resourceBytes,
         };
       });
 
@@ -337,6 +464,25 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
       }
       if (input.maxInpMs !== undefined && metrics.inpMs > input.maxInpMs) {
         violations.push(`inpMs=${metrics.inpMs} > maxInpMs=${input.maxInpMs}`);
+      }
+      if (input.maxTbtMs !== undefined && metrics.tbtMs > input.maxTbtMs) {
+        violations.push(`tbtMs=${metrics.tbtMs} > maxTbtMs=${input.maxTbtMs}`);
+      }
+      if (
+        input.resourceBudgets?.maxRequests !== undefined &&
+        metrics.resourceRequests > input.resourceBudgets.maxRequests
+      ) {
+        violations.push(
+          `resourceRequests=${metrics.resourceRequests} > maxRequests=${input.resourceBudgets.maxRequests}`,
+        );
+      }
+      if (
+        input.resourceBudgets?.maxBytes !== undefined &&
+        metrics.resourceBytes > input.resourceBudgets.maxBytes
+      ) {
+        violations.push(
+          `resourceBytes=${metrics.resourceBytes} > maxBytes=${input.resourceBudgets.maxBytes}`,
+        );
       }
       if (input.maxLoadMs !== undefined && metrics.loadMs > input.maxLoadMs) {
         violations.push(`loadMs=${metrics.loadMs} > maxLoadMs=${input.maxLoadMs}`);
@@ -385,6 +531,28 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
       stages: z
         .array(z.object({ duration: z.string().min(1), target: z.number().int().min(0) }))
         .optional(),
+      scenarios: z.record(z.string(), z.unknown()).optional(),
+      requests: z
+        .array(
+          z.object({
+            path: z.string().min(1),
+            method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]).default("GET"),
+            headers: z.record(z.string(), z.string()).optional(),
+            body: z.string().optional(),
+          }),
+        )
+        .optional(),
+      checks: z
+        .array(
+          z.object({
+            name: z.string().min(1),
+            status: z.number().int().optional(),
+            bodyIncludes: z.string().optional(),
+          }),
+        )
+        .optional(),
+      thresholds: z.record(z.string(), z.array(z.string())).optional(),
+      attachSummary: z.boolean().default(true),
       maxP95Ms: z.number().positive().optional(),
       maxP99Ms: z.number().positive().optional(),
       maxAvgMs: z.number().positive().optional(),
@@ -392,24 +560,100 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
       maxErrorRate: z.number().min(0).max(1).optional(),
     }),
     async run(ctx, input) {
-      if (input.vus > maxVus) {
+      const parseDurationSec = (d: unknown): number => {
+        if (typeof d !== "string") return 0;
+        const m = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/i.exec(d.trim());
+        if (!m) return Number.POSITIVE_INFINITY;
+        const n = Number(m[1]);
+        const u = m[2]!.toLowerCase();
+        return u === "ms" ? n / 1000 : u === "s" ? n : u === "m" ? n * 60 : n * 3600;
+      };
+      const effectiveMaxVus = Math.min(maxVus, ctx.limits?.perf.k6.maxVus ?? maxVus);
+      const effectiveMaxDur = Math.min(
+        maxDurationSec,
+        ctx.limits?.perf.k6.maxDurationSec ?? maxDurationSec,
+      );
+      const effectiveMaxRps = Math.min(
+        options.maxRps ?? Number.POSITIVE_INFINITY,
+        ctx.limits?.perf.k6.maxRps ?? 200,
+      );
+      if (input.vus > effectiveMaxVus) {
         throw new Error(
-          `perf.k6Load safety cap: vus (${input.vus}) exceeds configured maxVus (${maxVus}).`,
+          `perf.k6Load safety cap: vus (${input.vus}) exceeds configured maxVus (${effectiveMaxVus}).`,
         );
       }
-      if (input.durationSec > maxDurationSec) {
+      if (input.durationSec > effectiveMaxDur) {
         throw new Error(
-          `perf.k6Load safety cap: durationSec (${input.durationSec}) exceeds configured maxDurationSec (${maxDurationSec}).`,
+          `perf.k6Load safety cap: durationSec (${input.durationSec}) exceeds configured maxDurationSec (${effectiveMaxDur}).`,
         );
       }
+      let stagesDur = 0;
       for (const st of input.stages ?? []) {
-        if (st.target > maxVus) {
+        if (st.target > effectiveMaxVus) {
           throw new Error(
-            `perf.k6Load safety cap: stage target (${st.target}) exceeds configured maxVus (${maxVus}).`,
+            `perf.k6Load safety cap: stage target (${st.target}) exceeds configured maxVus (${effectiveMaxVus}).`,
           );
+        }
+        stagesDur += parseDurationSec(st.duration);
+      }
+      if (stagesDur > effectiveMaxDur) {
+        throw new Error(
+          `perf.k6Load safety cap: total stages duration (${stagesDur}s) exceeds ${effectiveMaxDur}s.`,
+        );
+      }
+      if (input.scenarios) {
+        for (const sc of Object.values(input.scenarios)) {
+          if (sc && typeof sc === "object") {
+            const r = sc as Record<string, unknown>;
+            for (const vuKey of ["vus", "maxVUs", "preAllocatedVUs"] as const) {
+              if (typeof r[vuKey] === "number" && (r[vuKey] as number) > effectiveMaxVus) {
+                throw new Error(
+                  `perf.k6Load safety cap: scenario ${vuKey} (${r[vuKey]}) exceeds ${effectiveMaxVus}.`,
+                );
+              }
+            }
+            for (const rpsKey of ["rate", "startRate"] as const) {
+              if (typeof r[rpsKey] === "number" && (r[rpsKey] as number) > effectiveMaxRps) {
+                throw new Error(
+                  `perf.k6Load safety cap: scenario ${rpsKey} (${r[rpsKey]}) exceeds ${effectiveMaxRps}.`,
+                );
+              }
+            }
+            if (r.duration && parseDurationSec(r.duration) > effectiveMaxDur) {
+              throw new Error(
+                `perf.k6Load safety cap: scenario duration exceeds ${effectiveMaxDur}s.`,
+              );
+            }
+            if (Array.isArray(r.stages)) {
+              let scDur = 0;
+              const isArrival = String(r.executor ?? "").includes("arrival-rate");
+              for (const st of r.stages as Array<{ target?: number; duration?: string }>) {
+                if (typeof st.target === "number") {
+                  const limit = isArrival ? effectiveMaxRps : effectiveMaxVus;
+                  if (st.target > limit) {
+                    throw new Error(
+                      `perf.k6Load safety cap: scenario stage target (${st.target}) exceeds ${limit}.`,
+                    );
+                  }
+                }
+                scDur += parseDurationSec(st.duration);
+              }
+              if (scDur > effectiveMaxDur) {
+                throw new Error(
+                  `perf.k6Load safety cap: scenario stages duration (${scDur}s) exceeds ${effectiveMaxDur}s.`,
+                );
+              }
+            }
+          }
         }
       }
       const targetUrl = assertAllowedTargetUrl(input.path, ctx.baseUrl);
+      const resolvedRequests = input.requests?.map((r) => ({
+        method: r.method,
+        url: assertAllowedTargetUrl(r.path, ctx.baseUrl),
+        headers: r.headers,
+        body: r.body,
+      }));
       const serializedBody =
         input.body ?? (input.jsonBody !== undefined ? JSON.stringify(input.jsonBody) : undefined);
       const headers =
@@ -424,7 +668,14 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
         vus: input.vus,
         durationSec: input.durationSec,
         stages: input.stages,
+        scenarios: input.scenarios,
+        requests: resolvedRequests,
+        checks: input.checks,
+        thresholds: input.thresholds,
       });
+      if (input.attachSummary && summary.rawSummaryJson) {
+        await ctx.attachArtifact?.("k6-summary.json", summary.rawSummaryJson, "application/json");
+      }
 
       ctx.setStepReport?.({
         kind: "perf",
@@ -483,16 +734,38 @@ export function createPerfActions(options: PerfPluginOptions = {}): ActionDefini
     inputSchema: z.object({
       path: z.string().min(1).default("/"),
       formFactor: z.enum(["mobile", "desktop"]).optional().default("desktop"),
+      categories: z
+        .array(z.enum(["performance", "accessibility", "seo", "best-practices", "pwa"]))
+        .optional(),
+      onlyAudits: z.array(z.string().min(1)).optional(),
+      extraHeaders: z.record(z.string(), z.string()).optional(),
+      throttlingMethod: z.enum(["devtools", "simulate", "provided"]).optional(),
+      outputFormats: z.array(z.enum(["json", "html"])).default(["json"]),
       minPerformanceScore: z.number().min(0).max(100).default(70),
       minAccessibilityScore: z.number().min(0).max(100).optional(),
       minSeoScore: z.number().min(0).max(100).optional(),
+      minBestPracticesScore: z.number().min(0).max(100).optional(),
       maxLcpMs: z.number().positive().optional(),
       maxCls: z.number().min(0).optional(),
       maxTbtMs: z.number().positive().optional(),
     }),
     async run(ctx, input) {
       const targetUrl = assertAllowedTargetUrl(input.path, ctx.baseUrl);
-      const summary = await runLighthouse({ url: targetUrl, formFactor: input.formFactor });
+      const summary = await runLighthouse({
+        url: targetUrl,
+        formFactor: input.formFactor,
+        categories: input.categories,
+        onlyAudits: input.onlyAudits,
+        extraHeaders: input.extraHeaders,
+        throttlingMethod: input.throttlingMethod,
+        outputFormats: input.outputFormats,
+      });
+      if (summary.rawJson) {
+        await ctx.attachArtifact?.("lighthouse-report.json", summary.rawJson, "application/json");
+      }
+      if (summary.rawHtml) {
+        await ctx.attachArtifact?.("lighthouse-report.html", summary.rawHtml, "text/html");
+      }
       ctx.setStepReport?.({
         kind: "perf",
         summary: `Lighthouse (${input.formFactor}): score=${summary.performanceScore}`,

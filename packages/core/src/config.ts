@@ -12,6 +12,7 @@ import type {
   QakitPlugin,
 } from "./actions/types.js";
 import { ReadOnlySqliteAdapter } from "./adapters/db-adapter.js";
+import { type QakitLimits, validateLimitsConfig } from "./limits.js";
 import { resolveSafePath } from "./security/path-guard.js";
 
 export interface BrowserContextConfig {
@@ -46,6 +47,7 @@ export interface QakitConfig {
   readonly plugins?: readonly QakitPlugin[];
   readonly domainPacks?: readonly DomainPack[];
   readonly actions?: readonly ActionDefinition[];
+  readonly limits?: QakitLimits;
 }
 
 export function defineDomainPack(pack: DomainPack): DomainPack {
@@ -130,6 +132,7 @@ export function createRuntimeFromConfig(
   const workspaceRoot = config.workspaceRoot
     ? path.resolve(path.dirname(configPath), config.workspaceRoot)
     : path.dirname(configPath);
+  validateLimitsConfig(config.limits);
 
   const registry = new ActionRegistry();
   registry.registerMany(createBuiltinGlobalActions());

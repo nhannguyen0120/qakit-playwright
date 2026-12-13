@@ -1,11 +1,14 @@
 import { execFile } from "node:child_process";
+import tls from "node:tls";
 import { promisify } from "node:util";
 import {
   type ActionDefinition,
   assertAllowedTargetUrl,
   defineAction,
+  NEVER_UNLOCKABLE_NUCLEI_TAGS,
   QakitError,
   type QakitPlugin,
+  SecurityBaseSchema,
   type SecurityFinding,
 } from "@qakit-pw/core";
 import { z } from "zod";
@@ -52,6 +55,11 @@ export interface SecurityPluginOptions {
     url: string;
     severities: NucleiSeverity[];
     tags?: string[];
+    templates?: string[];
+    excludeIds?: string[];
+    headers?: Record<string, string>;
+    rateLimit?: number;
+    excludeTags?: string[];
   }) => Promise<NucleiFinding[]>;
 }
 
@@ -59,6 +67,11 @@ async function defaultRunNuclei(args: {
   url: string;
   severities: NucleiSeverity[];
   tags?: string[];
+  templates?: string[];
+  excludeIds?: string[];
+  headers?: Record<string, string>;
+  rateLimit?: number;
+  excludeTags?: string[];
 }): Promise<NucleiFinding[]> {
   const cliArgs = [
     "-u",
@@ -68,10 +81,22 @@ async function defaultRunNuclei(args: {
     "-severity",
     args.severities.join(","),
     "-etags",
-    Array.from(FORBIDDEN_NUCLEI_TAGS).join(","),
+    (args.excludeTags ?? Array.from(FORBIDDEN_NUCLEI_TAGS)).join(","),
   ];
   if (args.tags && args.tags.length > 0) {
     cliArgs.push("-tags", args.tags.join(","));
+  }
+  for (const tpl of args.templates ?? []) {
+    cliArgs.push("-t", tpl);
+  }
+  if (args.excludeIds && args.excludeIds.length > 0) {
+    cliArgs.push("-eid", args.excludeIds.join(","));
+  }
+  if (args.rateLimit !== undefined) {
+    cliArgs.push("-rl", String(args.rateLimit));
+  }
+  for (const [k, v] of Object.entries(args.headers ?? {})) {
+    cliArgs.push("-H", `${k}: ${v}`);
   }
 
   try {
@@ -289,7 +314,7 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
     inputSchema: z.object({
       path: z.string().min(1).default("/"),
       method: z.enum(["GET", "POST"]).default("GET"),
-      headers: z.record(z.string(), z.string()).optional(),
+      ...SecurityBaseSchema.shape,
       body: z.unknown().optional(),
       requireSecure: z.boolean().default(false),
     }),
@@ -338,7 +363,11 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
         }
       }
 
-      const { findings: filtered, failing } = filterAndCheck(findings);
+      const { findings: filtered, failing } = filterAndCheck(
+        findings,
+        input.ignoreRuleIds,
+        input.failOnSeverity,
+      );
       ctx.setStepReport?.({
         kind: "security",
         summary: `Cookie audit: ${cookies.length} cookie(s), ${filtered.length} finding(s)`,
@@ -369,7 +398,7 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
     inputSchema: z.object({
       path: z.string().min(1).default("/"),
       probeOrigin: z.string().url().default("https://evil.example"),
-      headers: z.record(z.string(), z.string()).optional(),
+      ...SecurityBaseSchema.shape,
     }),
     async run(ctx, input) {
       const targetUrl = assertAllowedTargetUrl(input.path, ctx.baseUrl);
@@ -394,7 +423,11 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
           target: targetUrl,
         });
       }
-      const { findings: filtered, failing } = filterAndCheck(findings);
+      const { findings: filtered, failing } = filterAndCheck(
+        findings,
+        input.ignoreRuleIds,
+        input.failOnSeverity,
+      );
       ctx.setStepReport?.({
         kind: "security",
         summary: `CORS audit: ${filtered.length} finding(s) on ${targetUrl}`,
@@ -425,12 +458,14 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
       path: z.string().min(1),
       method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).default("GET"),
       expectedRejectedStatuses: z.array(z.number().int()).default([401, 403]),
+      ...SecurityBaseSchema.shape,
     }),
     async run(ctx, input) {
       const targetUrl = assertAllowedTargetUrl(input.path, ctx.baseUrl);
       const res = await ctx.api.request({
         method: input.method,
         url: targetUrl,
+        headers: input.headers,
         maxRedirects: 0,
       });
       const rejected = input.expectedRejectedStatuses.includes(res.status);
@@ -444,7 +479,11 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
               target: targetUrl,
             },
           ];
-      const { findings: filtered, failing } = filterAndCheck(findings);
+      const { findings: filtered, failing } = filterAndCheck(
+        findings,
+        input.ignoreRuleIds,
+        input.failOnSeverity,
+      );
       ctx.setStepReport?.({
         kind: "security",
         summary: rejected
@@ -473,7 +512,7 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
       "Scan an allowlisted endpoint response body for leaked stack traces, SQL errors, or secret/token patterns.",
     inputSchema: z.object({
       path: z.string().min(1).default("/"),
-      headers: z.record(z.string(), z.string()).optional(),
+      ...SecurityBaseSchema.shape,
     }),
     async run(ctx, input) {
       const targetUrl = assertAllowedTargetUrl(input.path, ctx.baseUrl);
@@ -520,7 +559,11 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
           });
         }
       }
-      const { findings: filtered, failing } = filterAndCheck(findings);
+      const { findings: filtered, failing } = filterAndCheck(
+        findings,
+        input.ignoreRuleIds,
+        input.failOnSeverity,
+      );
       ctx.setStepReport?.({
         kind: "security",
         summary: `Exposure scan: ${filtered.length} finding(s) on ${targetUrl}`,
@@ -559,10 +602,21 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
         .min(1)
         .default(["medium", "high", "critical"]),
       tags: z.array(z.string().min(1)).optional(),
+      templates: z.array(z.string().min(1)).optional(),
+      excludeIds: z.array(z.string().min(1)).optional(),
+      rateLimit: z.number().int().positive().optional(),
+      ...SecurityBaseSchema.shape,
       failOnSeverity: z.enum(["info", "low", "medium", "high", "critical"]).default("high"),
     }),
     async run(ctx, input) {
       const targetUrl = assertAllowedTargetUrl(input.path, ctx.baseUrl);
+      const allowedByConfig = new Set(ctx.limits?.security.nuclei.allowTags ?? []);
+      const maxRateLimit = ctx.limits?.security.nuclei.maxRateLimit ?? 50;
+      if (input.rateLimit !== undefined && input.rateLimit > maxRateLimit) {
+        throw new Error(
+          `security.nucleiScan safety cap: rateLimit (${input.rateLimit}) exceeds configured maxRateLimit (${maxRateLimit}).`,
+        );
+      }
       const validatedTags: string[] = [];
       for (const rawTag of input.tags ?? []) {
         const tag = rawTag.trim();
@@ -571,20 +625,50 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
             `security.nucleiScan invalid tag "${rawTag}": tags must be lowercase alphanumeric/hyphen and cannot start with "-".`,
           );
         }
-        if (FORBIDDEN_NUCLEI_TAGS.has(tag)) {
+        if (NEVER_UNLOCKABLE_NUCLEI_TAGS.has(tag)) {
           throw new Error(
-            `security.nucleiScan safety guard: destructive/intrusive tag "${tag}" is blocked.`,
+            `security.nucleiScan safety guard: destructive/intrusive tag "${tag}" is permanently blocked.`,
+          );
+        }
+        if (FORBIDDEN_NUCLEI_TAGS.has(tag) && !allowedByConfig.has(tag)) {
+          throw new Error(
+            `security.nucleiScan safety guard: tag "${tag}" is blocked (add to limits.security.nuclei.allowTags if intentionally required).`,
           );
         }
         validatedTags.push(tag);
       }
 
+      for (const rawTpl of input.templates ?? []) {
+        const tpl = rawTpl.trim();
+        if (
+          !tpl ||
+          tpl.startsWith("-") ||
+          tpl.includes("://") ||
+          tpl.startsWith("/") ||
+          tpl.startsWith("\\") ||
+          /^[a-zA-Z]:/.test(tpl) ||
+          tpl.split(/[\\/]/).includes("..")
+        ) {
+          throw new Error(
+            `security.nucleiScan invalid template "${rawTpl}": only safe relative template IDs/paths are allowed.`,
+          );
+        }
+      }
+      const effectiveExcludeTags = Array.from(FORBIDDEN_NUCLEI_TAGS).filter(
+        (t) => NEVER_UNLOCKABLE_NUCLEI_TAGS.has(t) || !allowedByConfig.has(t),
+      );
       const rawFindings = await runNuclei({
         url: targetUrl,
         severities: input.severities,
         tags: validatedTags.length > 0 ? validatedTags : undefined,
+        templates: input.templates,
+        excludeIds: input.excludeIds,
+        headers: input.headers,
+        rateLimit: input.rateLimit ?? maxRateLimit,
+        excludeTags: effectiveExcludeTags,
       });
-      const findings = rawFindings.filter((f) => !globalIgnore.has(f.templateId));
+      const localIgnore = new Set([...globalIgnore, ...(input.ignoreRuleIds ?? [])]);
+      const findings = rawFindings.filter((f) => !localIgnore.has(f.templateId));
 
       const mappedFindings: SecurityFinding[] = findings.map((f) => ({
         ruleId: f.templateId,
@@ -592,6 +676,33 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
         title: f.name,
         target: f.matchedAt ?? targetUrl,
       }));
+      if (input.attachSarif) {
+        const sarif = JSON.stringify(
+          {
+            version: "2.1.0",
+            $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+            runs: [
+              {
+                tool: { driver: { name: "nuclei-via-qakit" } },
+                results: mappedFindings.map((f) => ({
+                  ruleId: f.ruleId,
+                  level:
+                    f.severity === "critical" || f.severity === "high"
+                      ? "error"
+                      : f.severity === "medium"
+                        ? "warning"
+                        : "note",
+                  message: { text: f.title },
+                  locations: [{ physicalLocation: { artifactLocation: { uri: f.target } } }],
+                })),
+              },
+            ],
+          },
+          null,
+          2,
+        );
+        await ctx.attachArtifact?.("nuclei-findings.sarif.json", sarif, "application/sarif+json");
+      }
       ctx.setStepReport?.({
         kind: "security",
         summary: `Nuclei scan: ${mappedFindings.length} finding(s) on ${targetUrl}`,
@@ -619,7 +730,226 @@ export function createSecurityActions(options: SecurityPluginOptions = {}): Acti
     },
   });
 
-  return [auditHeaders, auditCookies, auditCors, auditAuth, scanExposure, nucleiScan];
+  const auditTls = defineAction({
+    id: "security.auditTls",
+    scope: "global",
+    capability: "security",
+    label: "Audit TLS Certificate & Protocol",
+    riskLevel: "safe",
+    description: "Inspect HTTPS TLS protocol version (>= TLSv1.2) and certificate expiry.",
+    inputSchema: z.object({
+      path: z.string().min(1).default("/"),
+      minDaysRemaining: z.number().int().min(1).default(14),
+      ...SecurityBaseSchema.shape,
+    }),
+    async run(ctx, input) {
+      const targetUrl = assertAllowedTargetUrl(input.path, ctx.baseUrl);
+      const parsed = new URL(targetUrl);
+      if (parsed.protocol !== "https:") {
+        throw new Error(`security.auditTls requires an https:// target, got "${parsed.protocol}".`);
+      }
+      const port = parsed.port ? Number(parsed.port) : 443;
+      const host = parsed.hostname.replace(/^\[|\]$/g, "");
+      const info = await new Promise<{
+        protocol: string | null;
+        daysRemaining: number;
+        subject: string;
+        authorized: boolean;
+        authorizationError?: string;
+      }>((resolve, reject) => {
+        const sock = tls.connect(
+          { host, port, servername: host, rejectUnauthorized: false },
+          () => {
+            const cert = sock.getPeerCertificate();
+            const proto = sock.getProtocol();
+            const authorized = sock.authorized;
+            const authorizationError = sock.authorizationError
+              ? String(sock.authorizationError)
+              : undefined;
+            sock.end();
+            const validTo = cert.valid_to ? Date.parse(cert.valid_to) : 0;
+            const daysRemaining = validTo ? Math.floor((validTo - Date.now()) / 86_400_000) : 0;
+            resolve({
+              protocol: proto,
+              daysRemaining,
+              subject:
+                (Array.isArray(cert.subject?.CN) ? cert.subject.CN[0] : cert.subject?.CN) ?? host,
+              authorized,
+              authorizationError,
+            });
+          },
+        );
+        sock.setTimeout(10_000, () => {
+          sock.destroy(new Error("TLS handshake timed out"));
+        });
+        sock.on("error", reject);
+      });
+      const rawFindings: SecurityFinding[] = [];
+      if (!info.authorized) {
+        rawFindings.push({
+          ruleId: "SEC-TLS-UNTRUSTED",
+          severity: "high",
+          title: `TLS certificate verification failed: ${info.authorizationError ?? "untrusted"}`,
+          target: targetUrl,
+          remediation: "Install a valid CA-signed certificate matching the target hostname.",
+        });
+      }
+      if (info.protocol === "TLSv1" || info.protocol === "TLSv1.1") {
+        rawFindings.push({
+          ruleId: "SEC-TLS-LEGACY",
+          severity: "high",
+          title: `Deprecated TLS protocol negotiated: ${info.protocol}`,
+          target: targetUrl,
+          remediation: "Disable TLS 1.0/1.1 and enforce TLS 1.2+.",
+        });
+      }
+      if (info.daysRemaining < input.minDaysRemaining) {
+        rawFindings.push({
+          ruleId: "SEC-TLS-EXPIRY",
+          severity: info.daysRemaining <= 0 ? "critical" : "medium",
+          title: `TLS certificate expires in ${info.daysRemaining} day(s) (< ${input.minDaysRemaining})`,
+          target: targetUrl,
+          remediation: "Renew the TLS certificate before expiration.",
+        });
+      }
+      const { findings, failing } = filterAndCheck(
+        rawFindings,
+        input.ignoreRuleIds,
+        input.failOnSeverity,
+      );
+      ctx.setStepReport?.({
+        kind: "security",
+        summary: `TLS ${info.protocol ?? "unknown"}, ${info.daysRemaining}d remaining`,
+        metrics: { daysRemaining: info.daysRemaining, findings: findings.length },
+        findings,
+      });
+      if (failing.length > 0) {
+        throw new Error(
+          `security.auditTls failed on ${targetUrl}: ${failing.map((f) => f.title).join("; ")}`,
+        );
+      }
+      return info;
+    },
+  });
+
+  const auditMixedContent = defineAction({
+    id: "security.auditMixedContent",
+    scope: "global",
+    capability: "security",
+    label: "Audit HTTPS Mixed Content",
+    riskLevel: "safe",
+    description: "Detect insecure http:// subresources loaded on an HTTPS Playwright page.",
+    inputSchema: z.object({ ...SecurityBaseSchema.shape }),
+    async run(ctx, input) {
+      if (!ctx.ui) {
+        throw new QakitError({
+          code: "UI_ACTION_ERROR",
+          message: "security.auditMixedContent requires an active Playwright UI page.",
+          actionId: "security.auditMixedContent",
+          hint: "Run `ui.goto` before calling `security.auditMixedContent`.",
+        });
+      }
+      const pageUrl = ctx.ui.getUrl();
+      const insecureUrls = await ctx.ui.page.evaluate(() => {
+        if (location.protocol !== "https:") return [];
+        const urls: string[] = [];
+        for (const r of performance.getEntriesByType("resource")) {
+          if (r.name.startsWith("http://")) urls.push(r.name);
+        }
+        return urls;
+      });
+      const rawFindings: SecurityFinding[] = insecureUrls.map((u) => ({
+        ruleId: "SEC-MIXED-CONTENT",
+        severity: "medium",
+        title: `Insecure http:// resource loaded on HTTPS page: ${u}`,
+        target: pageUrl,
+        remediation: "Serve all subresources over https://.",
+      }));
+      const { findings, failing } = filterAndCheck(
+        rawFindings,
+        input.ignoreRuleIds,
+        input.failOnSeverity,
+      );
+      ctx.setStepReport?.({
+        kind: "security",
+        summary: `Mixed content check: ${findings.length} insecure resource(s)`,
+        metrics: { findings: findings.length },
+        findings,
+      });
+      if (failing.length > 0) {
+        throw new Error(
+          `security.auditMixedContent found ${failing.length} insecure http:// resource(s).`,
+        );
+      }
+      return { pageUrl, insecureUrls };
+    },
+  });
+
+  const auditRedirect = defineAction({
+    id: "security.auditRedirect",
+    scope: "global",
+    capability: "security",
+    label: "Audit Open Redirect",
+    riskLevel: "safe",
+    description: "Probe a redirect parameter with an untrusted external URL using maxRedirects: 0.",
+    inputSchema: z.object({
+      path: z.string().min(1).default("/"),
+      paramName: z.string().min(1).default("redirect"),
+      probeUrl: z.string().url().default("https://evil.example"),
+      ...SecurityBaseSchema.shape,
+    }),
+    async run(ctx, input) {
+      const targetUrl = assertAllowedTargetUrl(input.path, ctx.baseUrl);
+      const res = await ctx.api.request({
+        method: "GET",
+        url: targetUrl,
+        params: { [input.paramName]: input.probeUrl },
+        headers: input.headers,
+        maxRedirects: 0,
+      });
+      const loc = res.headers.location ?? "";
+      const isOpenRedirect =
+        res.status >= 300 && res.status < 400 && loc.startsWith(input.probeUrl);
+      const rawFindings: SecurityFinding[] = isOpenRedirect
+        ? [
+            {
+              ruleId: "SEC-OPEN-REDIRECT",
+              severity: "high",
+              title: `Open redirect reflected Location "${loc}" via "${input.paramName}"`,
+              target: targetUrl,
+              remediation: "Validate redirect targets against an allowlist of same-origin paths.",
+            },
+          ]
+        : [];
+      const { findings, failing } = filterAndCheck(
+        rawFindings,
+        input.ignoreRuleIds,
+        input.failOnSeverity,
+      );
+      ctx.setStepReport?.({
+        kind: "security",
+        summary: isOpenRedirect ? "Open redirect detected" : "No open redirect",
+        metrics: { status: res.status, findings: findings.length },
+        findings,
+      });
+      if (failing.length > 0) {
+        throw new Error(`security.auditRedirect failed on ${targetUrl}: ${failing[0]!.title}`);
+      }
+      return { url: targetUrl, status: res.status, location: loc || null, safe: !isOpenRedirect };
+    },
+  });
+
+  return [
+    auditHeaders,
+    auditCookies,
+    auditCors,
+    auditAuth,
+    scanExposure,
+    nucleiScan,
+    auditTls,
+    auditMixedContent,
+    auditRedirect,
+  ];
 }
 
 export const securityActions: ActionDefinition[] = createSecurityActions();

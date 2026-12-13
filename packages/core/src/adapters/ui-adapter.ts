@@ -10,7 +10,14 @@ import {
   type Page,
   webkit,
 } from "playwright";
-import type { CookieInput, MockRouteResponse, UiAdapter } from "../actions/types.js";
+import type {
+  CookieInput,
+  MockRouteResponse,
+  UiAdapter,
+  UiClickOptions,
+  UiLocatorCommandMethod,
+  UiSelectOptionValue,
+} from "../actions/types.js";
 import type { BrowserContextConfig } from "../config.js";
 import { QakitError, wrapError } from "../errors.js";
 import { QakitLogger } from "../logger.js";
@@ -241,24 +248,47 @@ export class PlaywrightUiAdapter implements UiAdapter {
 
   // --- Interactions ---
 
-  async click(
-    selector: LocatorInput,
-    options?: { button?: "left" | "right" | "middle"; force?: boolean },
-  ): Promise<void> {
+  async click(selector: LocatorInput, options?: UiClickOptions): Promise<void> {
     await this.runUi("click", selector, "Verify the element exists and is clickable.", async () => {
-      await this.locate(selector, { defaultFirst: true }).click(options);
+      await this.locate(selector, { defaultFirst: true }).click({
+        button: options?.button,
+        modifiers: options?.modifiers,
+        position: options?.position,
+        clickCount: options?.clickCount,
+        delay: options?.delayMs,
+        force: options?.force,
+        trial: options?.trial,
+        timeout: options?.timeoutMs,
+      });
     });
   }
 
-  async dblclick(selector: LocatorInput): Promise<void> {
+  async dblclick(selector: LocatorInput, options?: UiClickOptions): Promise<void> {
     await this.runUi("dblclick", selector, "Verify the element is clickable.", async () => {
-      await this.locate(selector, { defaultFirst: true }).dblclick();
+      await this.locate(selector, { defaultFirst: true }).dblclick({
+        button: options?.button,
+        modifiers: options?.modifiers,
+        position: options?.position,
+        delay: options?.delayMs,
+        force: options?.force,
+        trial: options?.trial,
+        timeout: options?.timeoutMs,
+      });
     });
   }
 
-  async hover(selector: LocatorInput): Promise<void> {
+  async hover(
+    selector: LocatorInput,
+    options?: Omit<UiClickOptions, "button" | "clickCount" | "delayMs">,
+  ): Promise<void> {
     await this.runUi("hover", selector, "Verify the element is visible.", async () => {
-      await this.locate(selector, { defaultFirst: true }).hover();
+      await this.locate(selector, { defaultFirst: true }).hover({
+        modifiers: options?.modifiers,
+        position: options?.position,
+        force: options?.force,
+        trial: options?.trial,
+        timeout: options?.timeoutMs,
+      });
     });
   }
 
@@ -305,12 +335,26 @@ export class PlaywrightUiAdapter implements UiAdapter {
     });
   }
 
-  async selectOption(selector: LocatorInput, value: string | string[]): Promise<string[]> {
+  async setChecked(selector: LocatorInput, checked: boolean): Promise<void> {
+    await this.runUi(
+      "setChecked",
+      selector,
+      "Verify checkbox/radio is visible and enabled.",
+      async () => {
+        await this.locate(selector, { defaultFirst: true }).setChecked(checked);
+      },
+    );
+  }
+
+  async selectOption(selector: LocatorInput, value: UiSelectOptionValue): Promise<string[]> {
     return this.runUi(
       "selectOption",
       selector,
       "Verify the <select> element contains the requested option value/label.",
-      () => this.locate(selector, { defaultFirst: true }).selectOption(value),
+      () =>
+        this.locate(selector, { defaultFirst: true }).selectOption(
+          value as Parameters<Locator["selectOption"]>[0],
+        ),
     );
   }
 
@@ -528,6 +572,107 @@ export class PlaywrightUiAdapter implements UiAdapter {
     );
   }
 
+  async assertClass(
+    selector: LocatorInput,
+    expected: string | string[],
+    timeoutMs = 5000,
+  ): Promise<void> {
+    await this.runUi("assertClass", selector, "Expected matching CSS class.", async () => {
+      await expect(this.locate(selector, { defaultFirst: true })).toHaveClass(expected, {
+        timeout: timeoutMs,
+      });
+    });
+  }
+
+  async assertCss(
+    selector: LocatorInput,
+    name: string,
+    value: string,
+    timeoutMs = 5000,
+  ): Promise<void> {
+    await this.runUi("assertCss", selector, `Expected CSS "${name}"="${value}".`, async () => {
+      await expect(this.locate(selector, { defaultFirst: true })).toHaveCSS(name, value, {
+        timeout: timeoutMs,
+      });
+    });
+  }
+
+  async assertFocused(selector: LocatorInput, timeoutMs = 5000): Promise<void> {
+    await this.runUi("assertFocused", selector, "Expected element to be focused.", async () => {
+      await expect(this.locate(selector, { defaultFirst: true })).toBeFocused({
+        timeout: timeoutMs,
+      });
+    });
+  }
+
+  async assertInViewport(selector: LocatorInput, timeoutMs = 5000): Promise<void> {
+    await this.runUi(
+      "assertInViewport",
+      selector,
+      "Expected element to be in viewport.",
+      async () => {
+        await expect(this.locate(selector, { defaultFirst: true })).toBeInViewport({
+          timeout: timeoutMs,
+        });
+      },
+    );
+  }
+
+  async locatorCommand(
+    selector: LocatorInput,
+    method: UiLocatorCommandMethod,
+    args: Record<string, unknown> = {},
+  ): Promise<unknown> {
+    return this.runUi(`locator.${method}`, selector, `Failed locator.${method}.`, async () => {
+      const timeout = typeof args.timeoutMs === "number" ? args.timeoutMs : 5000;
+      const loc = this.locate(selector, {
+        defaultFirst:
+          method !== "count" && method !== "allInnerTexts" && method !== "allTextContents",
+      });
+      switch (method) {
+        case "setChecked":
+          await loc.setChecked(Boolean(args.checked));
+          return { checked: Boolean(args.checked) };
+        case "count":
+          return await loc.count();
+        case "allInnerTexts":
+          return await loc.allInnerTexts();
+        case "allTextContents":
+          return await loc.allTextContents();
+        case "boundingBox":
+          return await loc.boundingBox();
+        case "isVisible":
+          return await loc.isVisible();
+        case "isEnabled":
+          return await loc.isEnabled();
+        case "isChecked":
+          return await loc.isChecked();
+        case "inputValue":
+          return await loc.inputValue({ timeout });
+        case "toHaveClass":
+          await expect(loc).toHaveClass(args.expected as string | string[], { timeout });
+          return { matched: true };
+        case "toHaveCSS":
+          await expect(loc).toHaveCSS(String(args.name ?? ""), String(args.value ?? ""), {
+            timeout,
+          });
+          return { matched: true };
+        case "toBeFocused":
+          await expect(loc).toBeFocused({ timeout });
+          return { focused: true };
+        case "toBeInViewport":
+          await expect(loc).toBeInViewport({ timeout });
+          return { inViewport: true };
+        case "toMatchAriaSnapshot":
+          await expect(loc).toMatchAriaSnapshot(String(args.expected ?? ""), { timeout });
+          return { matched: true };
+        case "toHaveAccessibleName":
+          await expect(loc).toHaveAccessibleName(String(args.expected ?? ""), { timeout });
+          return { matched: true };
+      }
+    });
+  }
+
   async assertUrl(expected: string, timeoutMs = 5000): Promise<void> {
     await this.runUi("assertUrl", expected, `Expected page URL "${expected}".`, async () => {
       const target = /^https?:\/\//i.test(expected)
@@ -555,6 +700,18 @@ export class PlaywrightUiAdapter implements UiAdapter {
       "Failed to register Playwright route mock.",
       async () => {
         await this.page.route(urlPattern, async (route) => {
+          if (response.mode === "abort") {
+            await route.abort(response.abortErrorCode);
+            return;
+          }
+          if (response.mode === "continue") {
+            await route.continue({
+              url: response.continueUrl,
+              method: response.continueMethod,
+              headers: response.continueHeaders,
+            });
+            return;
+          }
           const isObjectBody = response.body !== undefined && typeof response.body !== "string";
           await route.fulfill({
             status: response.status ?? 200,

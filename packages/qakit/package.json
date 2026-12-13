@@ -1,6 +1,6 @@
 {
   "name": "qakit-pw",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Zero-cost, local-first Playwright testing platform (Web UI, API, 7 Read-Only DBs, Mobile, Performance, Security) with Visual Studio & MCP.",
   "license": "Apache-2.0",
   "type": "module",

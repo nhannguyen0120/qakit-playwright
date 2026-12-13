@@ -1,6 +1,6 @@
 {
   "name": "@qakit-pw/cli",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "CLI for qakit: init, doctor, schema, validate, run, studio, and mcp commands for Playwright keyword-driven testing.",
   "license": "Apache-2.0",
   "type": "module",

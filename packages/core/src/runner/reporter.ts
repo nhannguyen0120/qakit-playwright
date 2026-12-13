@@ -224,8 +224,9 @@ export function formatHtmlReport(result: TestRunResult | SuiteRunResult): string
   const isSuite = "results" in result;
   const tests = isSuite ? result.results : [result];
   const passed = tests.filter((t) => t.status === "passed").length;
-  const failed = tests.length - passed;
-  const passRate = tests.length > 0 ? Math.round((passed / tests.length) * 100) : 0;
+  const failed = tests.filter((t) => t.status === "failed").length;
+  const nonSkipped = passed + failed;
+  const passRate = nonSkipped > 0 ? Math.round((passed / nonSkipped) * 100) : 100;
   const circ = 2 * Math.PI * 52;
   const passDash = ((passRate / 100) * circ).toFixed(1);
 
@@ -233,7 +234,7 @@ export function formatHtmlReport(result: TestRunResult | SuiteRunResult): string
   for (const tc of tests) {
     const cur = appStats.get(tc.app) ?? { passed: 0, failed: 0, durationMs: 0 };
     if (tc.status === "passed") cur.passed++;
-    else cur.failed++;
+    else if (tc.status === "failed") cur.failed++;
     cur.durationMs += tc.durationMs;
     appStats.set(tc.app, cur);
   }
@@ -303,7 +304,7 @@ export function formatHtmlReport(result: TestRunResult | SuiteRunResult): string
             100 - leftPct,
             Math.max(3, (Math.max(1, tc.durationMs) / totalSpan) * 100),
           );
-          return `<div class="gantt-bar ${tc.status === "passed" ? "pass" : "fail"}" style="left:${leftPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%" title="${escapeHtml(`${tc.name} (${tc.status}, ${tc.durationMs}ms)`)}">${escapeHtml(tc.name)} (${tc.durationMs}ms)</div>`;
+          return `<div class="gantt-bar ${tc.status === "passed" ? "pass" : tc.status === "skipped" ? "warn" : "fail"}" style="left:${leftPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%" title="${escapeHtml(`${tc.name} (${tc.status}, ${tc.durationMs}ms)`)}">${escapeHtml(tc.name)} (${tc.durationMs}ms)</div>`;
         })
         .join("");
       return `<div class="gantt-row"><div class="gantt-worker">${escapeHtml(workerId)}</div><div class="gantt-track">${bars}</div></div>`;
@@ -319,7 +320,8 @@ export function formatHtmlReport(result: TestRunResult | SuiteRunResult): string
     return steps
       .map((s) => {
         const pct = maxMs > 0 ? Math.max(4, Math.round((s.durationMs / maxMs) * 100)) : 4;
-        const badgeClass = s.status === "passed" ? "pass" : "fail";
+        const badgeClass =
+          s.status === "passed" ? "pass" : s.status === "skipped" ? "warn" : "fail";
         const hasInput = s.input && Object.keys(s.input).length > 0;
         const hasOutput = s.output !== undefined;
         const stepShotUri = readInlineScreenshotDataUri(s.screenshotPath);
@@ -405,7 +407,7 @@ export function formatHtmlReport(result: TestRunResult | SuiteRunResult): string
         `<section class="test-card" data-status="${tc.status}">`,
         `  <header class="test-head">`,
         `    <div><strong>${escapeHtml(tc.name)}</strong> <span class="meta">${escapeHtml(tc.app)} · ${escapeHtml(tc.workerId)} · ${tc.durationMs}ms</span></div>`,
-        `    <span class="badge ${tc.status === "passed" ? "pass" : "fail"}">${tc.status.toUpperCase()}</span>`,
+        `    <span class="badge ${tc.status === "passed" ? "pass" : tc.status === "skipped" ? "warn" : "fail"}">${tc.status.toUpperCase()}</span>`,
         `  </header>`,
         `  <div class="steps">`,
         renderPhaseSteps(tc.beforeSteps, "BEFORE", maxMs),
@@ -500,7 +502,7 @@ export function formatHtmlReport(result: TestRunResult | SuiteRunResult): string
         <text x="65" y="82" text-anchor="middle" fill="var(--muted)" font-size="11">PASS RATE</text>
       </svg>
       <div class="kpis">
-        <div class="kpi"><div class="lbl">Status</div><div class="val" style="color:${result.status === "passed" ? "#3fb950" : "#f85149"}">${result.status.toUpperCase()}</div></div>
+        <div class="kpi"><div class="lbl">Status</div><div class="val" style="color:${result.status === "passed" ? "#3fb950" : result.status === "skipped" ? "#d29922" : "#f85149"}">${result.status.toUpperCase()}</div></div>
         <div class="kpi"><div class="lbl">Total Cases</div><div class="val">${tests.length}</div></div>
         <div class="kpi"><div class="lbl">Passed</div><div class="val c-pass">${passed}</div></div>
         <div class="kpi"><div class="lbl">Failed</div><div class="val c-fail">${failed}</div></div>

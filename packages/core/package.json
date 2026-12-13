@@ -1,6 +1,6 @@
 {
   "name": "@qakit-pw/core",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Playwright-native headless keyword-driven testing engine for Web UI, HTTP API, and read-only SQL databases.",
   "license": "Apache-2.0",
   "type": "module",

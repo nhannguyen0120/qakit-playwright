@@ -40,22 +40,37 @@ export class ReadOnlyMysqlAdapter implements DbAdapter {
 
   async queryOne(
     sql: string,
-    params: unknown[] = [],
+    params: unknown[] | Record<string, unknown> = [],
+    opts?: { readonly timeoutMs?: number; readonly maxRows?: number },
   ): Promise<Record<string, unknown> | undefined> {
-    const rows = await this.queryAll(sql, params);
+    const rows = await this.queryAll(sql, params, opts);
     return rows[0];
   }
 
-  async queryAll(sql: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
+  async queryAll(
+    sql: string,
+    params: unknown[] | Record<string, unknown> = [],
+    opts?: { readonly timeoutMs?: number; readonly maxRows?: number },
+  ): Promise<Record<string, unknown>[]> {
     this.logger.debug("db-mysql.query", { sql });
     try {
       assertReadOnlySql(sql);
+      if (!Array.isArray(params)) {
+        throw new Error("MySQL adapter requires positional ? array params.");
+      }
+      const timeout =
+        opts?.timeoutMs !== undefined ? Math.max(1, Math.floor(opts.timeoutMs)) : this.timeoutMs;
+      const cap = opts?.maxRows !== undefined ? Math.min(opts.maxRows, this.maxRows) : this.maxRows;
       const conn = await this.pool.getConnection();
       try {
         await conn.query("SET SESSION TRANSACTION READ ONLY");
-        const [rows] = await conn.execute({ sql, values: params, timeout: this.timeoutMs });
+        const [rows] = await conn.execute({
+          sql,
+          values: params as unknown[],
+          timeout,
+        });
         return Array.isArray(rows)
-          ? rows.slice(0, this.maxRows).map((r) => ({ ...(r as Record<string, unknown>) }))
+          ? rows.slice(0, cap).map((r) => ({ ...(r as Record<string, unknown>) }))
           : [];
       } finally {
         conn.release();

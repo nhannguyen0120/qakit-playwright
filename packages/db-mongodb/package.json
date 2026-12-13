@@ -1,6 +1,6 @@
 {
   "name": "@qakit-pw/db-mongodb",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Strictly read-only MongoDB adapter for qakit test assertions.",
   "license": "Apache-2.0",
   "type": "module",

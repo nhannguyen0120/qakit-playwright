@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { LocatorInputSchema } from "../adapters/locator-builder.js";
 import { defineAction } from "./define-action.js";
+import { ClickOptionsSchema } from "./options/index.js";
 import type { ActionContext, ActionDefinition } from "./types.js";
 
 function requireUi(ctx: ActionContext) {
@@ -121,32 +122,46 @@ export function createUiGlobalActions(): ActionDefinition[] {
       description: "Click a UI element matching a Playwright locator",
       inputSchema: z.object({
         selector: LocatorInputSchema,
-        button: z.enum(["left", "right", "middle"]).optional(),
-        force: z.boolean().optional(),
+        ...ClickOptionsSchema.shape,
+        timeoutMs: z.number().int().positive().optional(),
       }),
       async run(ctx, input) {
-        await requireUi(ctx).click(input.selector, { button: input.button, force: input.force });
-        return { clicked: input.selector };
+        const { selector, ...opts } = input;
+        await requireUi(ctx).click(selector, opts);
+        return { clicked: selector };
       },
     }),
     defineAction({
       id: "ui.dblclick",
       scope: "global",
       description: "Double-click a UI element",
-      inputSchema: z.object({ selector: LocatorInputSchema }),
+      inputSchema: z.object({
+        selector: LocatorInputSchema,
+        ...ClickOptionsSchema.shape,
+        timeoutMs: z.number().int().positive().optional(),
+      }),
       async run(ctx, input) {
-        await requireUi(ctx).dblclick(input.selector);
-        return { dblclicked: input.selector };
+        const { selector, ...opts } = input;
+        await requireUi(ctx).dblclick(selector, opts);
+        return { dblclicked: selector };
       },
     }),
     defineAction({
       id: "ui.hover",
       scope: "global",
       description: "Hover the pointer over a UI element",
-      inputSchema: z.object({ selector: LocatorInputSchema }),
+      inputSchema: z.object({
+        selector: LocatorInputSchema,
+        modifiers: ClickOptionsSchema.shape.modifiers,
+        position: ClickOptionsSchema.shape.position,
+        force: ClickOptionsSchema.shape.force,
+        trial: ClickOptionsSchema.shape.trial,
+        timeoutMs: z.number().int().positive().optional(),
+      }),
       async run(ctx, input) {
-        await requireUi(ctx).hover(input.selector);
-        return { hovered: input.selector };
+        const { selector, ...opts } = input;
+        await requireUi(ctx).hover(selector, opts);
+        return { hovered: selector };
       },
     }),
     defineAction({
@@ -220,12 +235,47 @@ export function createUiGlobalActions(): ActionDefinition[] {
       },
     }),
     defineAction({
-      id: "ui.selectOption",
+      id: "ui.setChecked",
       scope: "global",
-      description: "Select one or more options in a <select> element",
+      description: "Set checked state of a checkbox or radio button",
       inputSchema: z.object({
         selector: LocatorInputSchema,
-        value: z.union([z.string(), z.array(z.string())]),
+        checked: z.boolean(),
+      }),
+      async run(ctx, input) {
+        const ui = requireUi(ctx);
+        if (ui.setChecked) {
+          await ui.setChecked(input.selector, input.checked);
+        } else if (input.checked) {
+          await ui.check(input.selector);
+        } else {
+          await ui.uncheck(input.selector);
+        }
+        return { checked: input.checked };
+      },
+    }),
+    defineAction({
+      id: "ui.selectOption",
+      scope: "global",
+      description: "Select one or more options in a <select> element by value, label, or index",
+      inputSchema: z.object({
+        selector: LocatorInputSchema,
+        value: z.union([
+          z.string(),
+          z.array(z.string()),
+          z.object({
+            label: z.string().optional(),
+            value: z.string().optional(),
+            index: z.number().int().nonnegative().optional(),
+          }),
+          z.array(
+            z.object({
+              label: z.string().optional(),
+              value: z.string().optional(),
+              index: z.number().int().nonnegative().optional(),
+            }),
+          ),
+        ]),
       }),
       async run(ctx, input) {
         const selected = await requireUi(ctx).selectOption(input.selector, input.value);
@@ -487,26 +537,173 @@ export function createUiGlobalActions(): ActionDefinition[] {
       },
     }),
 
+    defineAction({
+      id: "ui.count",
+      scope: "global",
+      description: "Count elements matching a Playwright locator",
+      inputSchema: z.object({ selector: LocatorInputSchema }),
+      async run(ctx, input) {
+        const count = await requireUi(ctx).count(input.selector);
+        return { count };
+      },
+    }),
+    defineAction({
+      id: "ui.assertClass",
+      scope: "global",
+      description: "Assert element CSS class (toHaveClass)",
+      inputSchema: z.object({
+        selector: LocatorInputSchema,
+        expected: z.union([z.string(), z.array(z.string())]),
+        timeoutMs: z.number().int().positive().optional(),
+      }),
+      async run(ctx, input) {
+        const ui = requireUi(ctx);
+        if (!ui.assertClass) throw new Error("Current UI adapter does not support ui.assertClass.");
+        await ui.assertClass(input.selector, input.expected, input.timeoutMs);
+        return { classMatched: input.expected };
+      },
+    }),
+    defineAction({
+      id: "ui.assertCss",
+      scope: "global",
+      description: "Assert element computed CSS property (toHaveCSS)",
+      inputSchema: z.object({
+        selector: LocatorInputSchema,
+        name: z.string().min(1),
+        value: z.string(),
+        timeoutMs: z.number().int().positive().optional(),
+      }),
+      async run(ctx, input) {
+        const ui = requireUi(ctx);
+        if (!ui.assertCss) throw new Error("Current UI adapter does not support ui.assertCss.");
+        await ui.assertCss(input.selector, input.name, input.value, input.timeoutMs);
+        return { cssMatched: `${input.name}: ${input.value}` };
+      },
+    }),
+    defineAction({
+      id: "ui.assertFocused",
+      scope: "global",
+      description: "Assert element currently has focus (toBeFocused)",
+      inputSchema: z.object({
+        selector: LocatorInputSchema,
+        timeoutMs: z.number().int().positive().optional(),
+      }),
+      async run(ctx, input) {
+        const ui = requireUi(ctx);
+        if (!ui.assertFocused) {
+          throw new Error("Current UI adapter does not support ui.assertFocused.");
+        }
+        await ui.assertFocused(input.selector, input.timeoutMs);
+        return { focused: true };
+      },
+    }),
+    defineAction({
+      id: "ui.assertInViewport",
+      scope: "global",
+      description: "Assert element intersects the viewport (toBeInViewport)",
+      inputSchema: z.object({
+        selector: LocatorInputSchema,
+        timeoutMs: z.number().int().positive().optional(),
+      }),
+      async run(ctx, input) {
+        const ui = requireUi(ctx);
+        if (!ui.assertInViewport) {
+          throw new Error("Current UI adapter does not support ui.assertInViewport.");
+        }
+        await ui.assertInViewport(input.selector, input.timeoutMs);
+        return { inViewport: true };
+      },
+    }),
+    defineAction({
+      id: "ui.locator",
+      scope: "global",
+      description:
+        "Invoke an allowlisted Playwright Locator query or assertion (setChecked, count, allInnerTexts, boundingBox, toHaveClass, toHaveCSS, toMatchAriaSnapshot, ...)",
+      inputSchema: z.object({
+        selector: LocatorInputSchema,
+        method: z.enum([
+          "setChecked",
+          "count",
+          "allInnerTexts",
+          "allTextContents",
+          "boundingBox",
+          "isVisible",
+          "isEnabled",
+          "isChecked",
+          "inputValue",
+          "toHaveClass",
+          "toHaveCSS",
+          "toBeFocused",
+          "toBeInViewport",
+          "toMatchAriaSnapshot",
+          "toHaveAccessibleName",
+        ]),
+        args: z
+          .object({
+            checked: z.boolean().optional(),
+            expected: z.union([z.string(), z.array(z.string())]).optional(),
+            name: z.string().optional(),
+            value: z.string().optional(),
+            timeoutMs: z.number().int().positive().optional(),
+          })
+          .optional(),
+      }),
+      async run(ctx, input) {
+        const ui = requireUi(ctx);
+        if (!ui.locatorCommand) {
+          throw new Error("Current UI adapter does not support ui.locator.");
+        }
+        const a = input.args ?? {};
+        if (input.method === "setChecked" && typeof a.checked !== "boolean") {
+          throw new Error('ui.locator("setChecked") requires args.checked (boolean).');
+        }
+        if (input.method === "toHaveCSS" && (!a.name || a.value === undefined)) {
+          throw new Error('ui.locator("toHaveCSS") requires args.name and args.value.');
+        }
+        if (input.method === "toHaveClass" && a.expected === undefined) {
+          throw new Error('ui.locator("toHaveClass") requires args.expected.');
+        }
+        if (
+          (input.method === "toMatchAriaSnapshot" || input.method === "toHaveAccessibleName") &&
+          typeof a.expected !== "string"
+        ) {
+          throw new Error(`ui.locator("${input.method}") requires args.expected (string).`);
+        }
+        return await ui.locatorCommand(input.selector, input.method, input.args);
+      },
+    }),
+
     // --- Network Mocking, Storage, Cookies & Tracing ---
     defineAction({
       id: "ui.mockRoute",
       scope: "global",
-      description: "Intercept and fulfill matching network requests via Playwright page.route",
+      description:
+        "Intercept and fulfill, abort, or modify matching network requests via Playwright page.route",
       inputSchema: z.object({
         urlPattern: z.string().min(1),
+        mode: z.enum(["fulfill", "abort", "continue"]).default("fulfill"),
         status: z.number().int().optional(),
         contentType: z.string().optional(),
         headers: z.record(z.string(), z.string()).optional(),
         body: z.unknown().optional(),
+        abortErrorCode: z.string().optional(),
+        continueUrl: z.string().optional(),
+        continueMethod: z.string().optional(),
+        continueHeaders: z.record(z.string(), z.string()).optional(),
       }),
       async run(ctx, input) {
         await requireUi(ctx).mockRoute(input.urlPattern, {
+          mode: input.mode,
           status: input.status,
           contentType: input.contentType,
           headers: input.headers,
           body: input.body,
+          abortErrorCode: input.abortErrorCode,
+          continueUrl: input.continueUrl,
+          continueMethod: input.continueMethod,
+          continueHeaders: input.continueHeaders,
         });
-        return { mocked: input.urlPattern };
+        return { mocked: input.urlPattern, mode: input.mode };
       },
     }),
     defineAction({

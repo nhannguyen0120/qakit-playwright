@@ -45,24 +45,36 @@ export class ReadOnlyMssqlAdapter implements DbAdapter {
 
   async queryOne(
     queryText: string,
-    params: unknown[] = [],
+    params: unknown[] | Record<string, unknown> = [],
+    opts?: { readonly timeoutMs?: number; readonly maxRows?: number },
   ): Promise<Record<string, unknown> | undefined> {
-    const rows = await this.queryAll(queryText, params);
+    const rows = await this.queryAll(queryText, params, opts);
     return rows[0];
   }
 
-  async queryAll(queryText: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
+  async queryAll(
+    queryText: string,
+    params: unknown[] | Record<string, unknown> = [],
+    opts?: { readonly timeoutMs?: number; readonly maxRows?: number },
+  ): Promise<Record<string, unknown>[]> {
     this.logger.debug("db-mssql.query", { sql: queryText });
     try {
       assertReadOnlySql(queryText);
+      const cap = opts?.maxRows !== undefined ? Math.min(opts.maxRows, this.maxRows) : this.maxRows;
       const connected = await this.poolReady;
       const req = connected.request();
-      params.forEach((val, idx) => {
-        req.input(`p${idx + 1}`, val);
-      });
+      if (Array.isArray(params)) {
+        params.forEach((val, idx) => {
+          req.input(`p${idx + 1}`, val);
+        });
+      } else {
+        for (const [k, v] of Object.entries(params)) {
+          req.input(k, v);
+        }
+      }
       const res = await req.query(queryText);
       const rows = Array.isArray(res.recordset) ? res.recordset : [];
-      return rows.slice(0, this.maxRows).map((r) => ({ ...(r as Record<string, unknown>) }));
+      return rows.slice(0, cap).map((r) => ({ ...(r as Record<string, unknown>) }));
     } catch (err) {
       const isGuardError = err instanceof Error && /read-only sql guard/i.test(err.message);
       throw wrapError(err, {

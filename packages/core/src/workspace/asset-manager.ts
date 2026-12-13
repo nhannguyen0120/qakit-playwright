@@ -307,6 +307,9 @@ export async function moveOrRenameWorkspaceAsset(
     if (typeof rawSuite.setup === "string") {
       rawSuite.setup = rewriteSuiteRef(rawSuite.setup);
     }
+    if (typeof rawSuite.teardown === "string") {
+      rawSuite.teardown = rewriteSuiteRef(rawSuite.teardown);
+    }
 
     if (changed) {
       await fs.writeFile(suiteAbs, `${JSON.stringify(rawSuite, null, 2)}\n`, "utf8");
@@ -601,7 +604,7 @@ export async function runTestFolder(
   }
 
   const passedCount = results.filter((r) => r.status === "passed").length;
-  const failedCount = results.length - passedCount;
+  const failedCount = results.filter((r) => r.status === "failed").length;
   const normFolder = toPosix(path.relative(runtime.workspaceRoot, folderAbs)) || ".";
 
   return {

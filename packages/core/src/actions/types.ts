@@ -1,6 +1,7 @@
 import type { BrowserContext, Locator, Page } from "playwright";
 import type { z } from "zod";
 import type { LocatorInput } from "../adapters/locator-builder.js";
+import type { ResolvedLimits } from "../limits.js";
 import type { QakitLogger } from "../logger.js";
 
 export interface ApiResponseSnapshot {
@@ -10,8 +11,16 @@ export interface ApiResponseSnapshot {
   rawText: string;
 }
 
+export interface ApiClientCertConfig {
+  origin: string;
+  certPath?: string;
+  keyPath?: string;
+  pfxPath?: string;
+  passphrase?: string;
+}
+
 export interface ApiRequestOptions {
-  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS";
   url: string;
   headers?: Record<string, string>;
   params?: Record<string, string | number | boolean>;
@@ -23,6 +32,9 @@ export interface ApiRequestOptions {
   >;
   timeoutMs?: number;
   maxRedirects?: number;
+  failOnStatusCode?: boolean;
+  ignoreHTTPSErrors?: boolean;
+  clientCertificates?: ApiClientCertConfig[];
 }
 
 export interface ApiAdapter {
@@ -49,10 +61,19 @@ export interface DbColumnInfo {
 export interface DbAdapter {
   readonly dialect?: DbDialect;
   readonly maxRows?: number;
-  queryOne(sql: string, params?: unknown[]): Promise<Record<string, unknown> | undefined>;
-  queryAll(sql: string, params?: unknown[]): Promise<Record<string, unknown>[]>;
+  queryOne(
+    sql: string,
+    params?: unknown[] | Record<string, unknown>,
+    opts?: { readonly timeoutMs?: number; readonly maxRows?: number },
+  ): Promise<Record<string, unknown> | undefined>;
+  queryAll(
+    sql: string,
+    params?: unknown[] | Record<string, unknown>,
+    opts?: { readonly timeoutMs?: number; readonly maxRows?: number },
+  ): Promise<Record<string, unknown>[]>;
   listTables?(): Promise<string[]>;
   describeTable?(table: string): Promise<DbColumnInfo[]>;
+  listIndexes?(table: string): Promise<Record<string, unknown>[]>;
   close(): Promise<void>;
 }
 
@@ -67,11 +88,50 @@ export interface CookieInput {
 }
 
 export interface MockRouteResponse {
+  mode?: "fulfill" | "abort" | "continue";
   status?: number;
   contentType?: string;
   headers?: Record<string, string>;
   body?: unknown;
+  abortErrorCode?: string;
+  continueUrl?: string;
+  continueMethod?: string;
+  continueHeaders?: Record<string, string>;
 }
+
+export interface UiClickOptions {
+  button?: "left" | "right" | "middle";
+  modifiers?: Array<"Alt" | "Control" | "Meta" | "Shift" | "ControlOrMeta">;
+  position?: { x: number; y: number };
+  clickCount?: number;
+  delayMs?: number;
+  force?: boolean;
+  trial?: boolean;
+  timeoutMs?: number;
+}
+
+export type UiSelectOptionValue =
+  | string
+  | string[]
+  | { label?: string; value?: string; index?: number }
+  | Array<{ label?: string; value?: string; index?: number }>;
+
+export type UiLocatorCommandMethod =
+  | "setChecked"
+  | "count"
+  | "allInnerTexts"
+  | "allTextContents"
+  | "boundingBox"
+  | "isVisible"
+  | "isEnabled"
+  | "isChecked"
+  | "inputValue"
+  | "toHaveClass"
+  | "toHaveCSS"
+  | "toBeFocused"
+  | "toBeInViewport"
+  | "toMatchAriaSnapshot"
+  | "toHaveAccessibleName";
 
 export interface UiAdapter {
   readonly page: Page;
@@ -93,19 +153,20 @@ export interface UiAdapter {
   screenshot(relativePath: string, fullPage?: boolean): Promise<string>;
 
   // Interactions
-  click(
+  click(selector: LocatorInput, options?: UiClickOptions): Promise<void>;
+  dblclick(selector: LocatorInput, options?: UiClickOptions): Promise<void>;
+  hover(
     selector: LocatorInput,
-    options?: { button?: "left" | "right" | "middle"; force?: boolean },
+    options?: Omit<UiClickOptions, "button" | "clickCount" | "delayMs">,
   ): Promise<void>;
-  dblclick(selector: LocatorInput): Promise<void>;
-  hover(selector: LocatorInput): Promise<void>;
   fill(selector: LocatorInput, value: string): Promise<void>;
   type(selector: LocatorInput, text: string, delayMs?: number): Promise<void>;
   clear(selector: LocatorInput): Promise<void>;
   press(selector: LocatorInput, key: string): Promise<void>;
   check(selector: LocatorInput): Promise<void>;
   uncheck(selector: LocatorInput): Promise<void>;
-  selectOption(selector: LocatorInput, value: string | string[]): Promise<string[]>;
+  setChecked?(selector: LocatorInput, checked: boolean): Promise<void>;
+  selectOption(selector: LocatorInput, value: UiSelectOptionValue): Promise<string[]>;
   uploadFile(selector: LocatorInput, files: string | string[]): Promise<void>;
   dragAndDrop(sourceSelector: LocatorInput, targetSelector: LocatorInput): Promise<void>;
   focus(selector: LocatorInput): Promise<void>;
@@ -142,6 +203,24 @@ export interface UiAdapter {
     timeoutMs?: number,
   ): Promise<void>;
   assertCount(selector: LocatorInput, expected: number, timeoutMs?: number): Promise<void>;
+  assertClass?(
+    selector: LocatorInput,
+    expected: string | string[],
+    timeoutMs?: number,
+  ): Promise<void>;
+  assertCss?(
+    selector: LocatorInput,
+    name: string,
+    value: string,
+    timeoutMs?: number,
+  ): Promise<void>;
+  assertFocused?(selector: LocatorInput, timeoutMs?: number): Promise<void>;
+  assertInViewport?(selector: LocatorInput, timeoutMs?: number): Promise<void>;
+  locatorCommand?(
+    selector: LocatorInput,
+    method: UiLocatorCommandMethod,
+    args?: Record<string, unknown>,
+  ): Promise<unknown>;
   assertUrl(expected: string, timeoutMs?: number): Promise<void>;
   assertTitle(expected: string, timeoutMs?: number): Promise<void>;
 
@@ -193,6 +272,7 @@ export interface StepReportPayload {
 export interface ActionContext {
   readonly appId: string;
   readonly baseUrl: string;
+  readonly workspaceRoot?: string;
   readonly workerId: string;
   readonly sessionId: string;
   readonly logger: QakitLogger;
@@ -201,6 +281,8 @@ export interface ActionContext {
   readonly db?: DbAdapter;
   readonly data: Record<string, unknown>;
   readonly vars: Record<string, unknown>;
+  /** Effective safety limits (defaults unless overridden in qakit.config.ts and allowed for origin). */
+  readonly limits?: ResolvedLimits;
   /** Allows app-scoped actions to invoke global/other actions cleanly. */
   invoke(actionId: string, rawInput?: Record<string, unknown>): Promise<unknown>;
   /** Persist a PNG screenshot into run artifacts and link it to the active step. */

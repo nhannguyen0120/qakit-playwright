@@ -21,6 +21,8 @@ export type MobileLocatorStrategy =
   | "css selector"
   | "-android uiautomator"
   | "-ios predicate string"
+  | "-ios class chain"
+  | "-image"
   | "class name";
 
 const MobileTargetFields = {
@@ -33,6 +35,8 @@ const MobileTargetFields = {
       "css selector",
       "-android uiautomator",
       "-ios predicate string",
+      "-ios class chain",
+      "-image",
       "class name",
     ])
     .optional(),
@@ -64,6 +68,10 @@ export interface MobilePluginOptions {
   readonly serverUrl?: string;
   /** HTTP request timeout in milliseconds (default: 30000). */
   readonly timeoutMs?: number;
+  /** Optional HTTP headers (e.g. cloud hub API tokens). */
+  readonly headers?: Readonly<Record<string, string>>;
+  /** Optional Basic Auth credentials for BrowserStack / SauceLabs Appium hubs. */
+  readonly basicAuth?: { readonly username: string; readonly password: string };
 }
 
 /**
@@ -73,10 +81,25 @@ export interface MobilePluginOptions {
 export class AppiumSessionClient {
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
+  private readonly authHeaders: Record<string, string>;
 
-  constructor(serverUrl = "http://127.0.0.1:4723", timeoutMs = 30_000) {
+  constructor(
+    serverUrl = "http://127.0.0.1:4723",
+    timeoutMs = 30_000,
+    opts?: {
+      headers?: Readonly<Record<string, string>>;
+      basicAuth?: { username: string; password: string };
+    },
+  ) {
     this.baseUrl = assertAllowedTargetUrl(serverUrl, serverUrl).replace(/\/+$/, "");
     this.timeoutMs = timeoutMs;
+    this.authHeaders = { ...(opts?.headers ?? {}) };
+    if (opts?.basicAuth) {
+      const creds = Buffer.from(`${opts.basicAuth.username}:${opts.basicAuth.password}`).toString(
+        "base64",
+      );
+      this.authHeaders.Authorization ??= `Basic ${creds}`;
+    }
   }
 
   private async call<T>(
@@ -85,9 +108,11 @@ export class AppiumSessionClient {
     body?: unknown,
   ): Promise<T> {
     const url = assertAllowedTargetUrl(relPath, this.baseUrl);
+    const headers: Record<string, string> = { ...this.authHeaders };
+    if (body !== undefined) headers["content-type"] = "application/json";
     const res = await fetch(url, {
       method,
-      headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       redirect: "error",
       signal: AbortSignal.timeout(this.timeoutMs),
@@ -207,6 +232,55 @@ export class AppiumSessionClient {
   async dismissAlert(sessionId: string): Promise<void> {
     const sid = encodeURIComponent(sessionId);
     await this.call("POST", `/session/${sid}/alert/dismiss`, {});
+  }
+
+  async findElements(sessionId: string, using: string, value: string): Promise<string[]> {
+    const sid = encodeURIComponent(sessionId);
+    const list = await this.call<Array<Record<string, string>>>(
+      "POST",
+      `/session/${sid}/elements`,
+      {
+        using,
+        value,
+      },
+    );
+    return Array.isArray(list) ? list.map((el) => el[W3C_ELEMENT_KEY] ?? "").filter(Boolean) : [];
+  }
+
+  async isElementEnabled(sessionId: string, elementId: string): Promise<boolean> {
+    const sid = encodeURIComponent(sessionId);
+    const eid = encodeURIComponent(elementId);
+    return Boolean(await this.call<boolean>("GET", `/session/${sid}/element/${eid}/enabled`));
+  }
+
+  async isElementSelected(sessionId: string, elementId: string): Promise<boolean> {
+    const sid = encodeURIComponent(sessionId);
+    const eid = encodeURIComponent(elementId);
+    return Boolean(await this.call<boolean>("GET", `/session/${sid}/element/${eid}/selected`));
+  }
+
+  async installApp(sessionId: string, appPath: string): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    await this.call("POST", `/session/${sid}/appium/device/install_app`, { appPath });
+  }
+
+  async removeApp(sessionId: string, appId: string): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    await this.call("POST", `/session/${sid}/appium/device/remove_app`, { appId });
+  }
+
+  async backgroundApp(sessionId: string, seconds: number): Promise<void> {
+    const sid = encodeURIComponent(sessionId);
+    await this.call("POST", `/session/${sid}/appium/app/background`, { seconds });
+  }
+
+  async executeScript<T = unknown>(
+    sessionId: string,
+    script: string,
+    args: unknown[] = [],
+  ): Promise<T> {
+    const sid = encodeURIComponent(sessionId);
+    return this.call<T>("POST", `/session/${sid}/execute/sync`, { script, args });
   }
 
   async findElementWithWait(
@@ -380,7 +454,10 @@ function requireSessionId(ctx: ActionContext, explicit?: string): string {
  * Creates opt-in Native Mobile App testing actions backed by Appium 2 (W3C WebDriver).
  */
 export function createMobileActions(options: MobilePluginOptions = {}): ActionDefinition[] {
-  const client = new AppiumSessionClient(options.serverUrl, options.timeoutMs);
+  const client = new AppiumSessionClient(options.serverUrl, options.timeoutMs, {
+    headers: options.headers,
+    basicAuth: options.basicAuth,
+  });
 
   const startSession = defineAction({
     id: "mobile.startSession",
@@ -980,9 +1057,9 @@ export function createMobileActions(options: MobilePluginOptions = {}): ActionDe
     label: "Mobile Page Source (XML)",
     riskLevel: "safe",
     description: "Retrieve the current native mobile UI hierarchy XML source from Appium.",
-    inputSchema: z.object({}),
-    async run(ctx) {
-      const sid = requireSessionId(ctx);
+    inputSchema: z.object({ sessionId: z.string().optional() }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
       const xml = await client.getPageSource(sid);
       return { sessionId: sid, xml };
     },
@@ -998,9 +1075,10 @@ export function createMobileActions(options: MobilePluginOptions = {}): ActionDe
     inputSchema: z.object({
       x: z.number().nonnegative(),
       y: z.number().nonnegative(),
+      sessionId: z.string().optional(),
     }),
     async run(ctx, input) {
-      const sid = requireSessionId(ctx);
+      const sid = requireSessionId(ctx, input.sessionId);
       await client.tapAt(sid, input.x, input.y);
       return { tappedAt: { x: input.x, y: input.y } };
     },
@@ -1015,9 +1093,10 @@ export function createMobileActions(options: MobilePluginOptions = {}): ActionDe
     description: "Send an Android hardware keycode (e.g. 66=Enter, 4=Back, 3=Home).",
     inputSchema: z.object({
       keycode: z.number().int().nonnegative(),
+      sessionId: z.string().optional(),
     }),
     async run(ctx, input) {
-      const sid = requireSessionId(ctx);
+      const sid = requireSessionId(ctx, input.sessionId);
       await client.pressKeyCode(sid, input.keycode);
       return { keycode: input.keycode };
     },
@@ -1030,9 +1109,9 @@ export function createMobileActions(options: MobilePluginOptions = {}): ActionDe
     label: "Accept Mobile Alert",
     riskLevel: "safe",
     description: "Accept the currently displayed native mobile alert/permission dialog.",
-    inputSchema: z.object({}),
-    async run(ctx) {
-      const sid = requireSessionId(ctx);
+    inputSchema: z.object({ sessionId: z.string().optional() }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
       await client.acceptAlert(sid);
       return { accepted: true };
     },
@@ -1045,11 +1124,204 @@ export function createMobileActions(options: MobilePluginOptions = {}): ActionDe
     label: "Dismiss Mobile Alert",
     riskLevel: "safe",
     description: "Dismiss the currently displayed native mobile alert/permission dialog.",
-    inputSchema: z.object({}),
-    async run(ctx) {
-      const sid = requireSessionId(ctx);
+    inputSchema: z.object({ sessionId: z.string().optional() }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
       await client.dismissAlert(sid);
       return { dismissed: true };
+    },
+  });
+
+  const assertState = defineAction({
+    id: "mobile.assertState",
+    scope: "global",
+    capability: "mobile",
+    label: "Assert Mobile Element State",
+    riskLevel: "safe",
+    description: "Assert element state (enabled, selected, checked, attribute, or count).",
+    inputSchema: z
+      .object({
+        ...MobileTargetFields,
+        check: z.enum(["enabled", "selected", "checked", "attribute", "count"]),
+        expected: z.union([z.boolean(), z.string(), z.number()]).optional(),
+        attribute: z.string().optional(),
+        timeoutMs: z.number().int().positive().default(5000),
+      })
+      .refine((d) => Boolean(d.selector) || Boolean(d.value), {
+        message: "Provide either `selector` or `value`.",
+      }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
+      const target = resolveMobileTarget(input);
+      if (input.check === "count") {
+        const els = await client.findElements(sid, target.using, target.value);
+        const expectedCount = Number(input.expected ?? 1);
+        if (els.length !== expectedCount) {
+          throw new Error(
+            `mobile.assertState(count) failed: expected ${expectedCount}, got ${els.length}.`,
+          );
+        }
+        return { count: els.length };
+      }
+      const eid = await client.findElementWithWait(
+        sid,
+        target.using as MobileLocatorStrategy,
+        target.value,
+        input.timeoutMs,
+      );
+      const parseBool = (v: unknown, def = true) =>
+        v === undefined ? def : typeof v === "string" ? v.toLowerCase() === "true" : Boolean(v);
+      if (input.check === "enabled") {
+        const val = await client.isElementEnabled(sid, eid);
+        const exp = parseBool(input.expected, true);
+        if (val !== exp)
+          throw new Error(`mobile.assertState(enabled): expected ${exp}, got ${val}.`);
+        return { enabled: val };
+      }
+      if (input.check === "selected" || input.check === "checked") {
+        const val =
+          input.check === "selected"
+            ? await client.isElementSelected(sid, eid)
+            : (await client.getAttribute(sid, eid, "checked")) === "true" ||
+              (await client.isElementSelected(sid, eid));
+        const exp = parseBool(input.expected, true);
+        if (val !== exp) {
+          throw new Error(`mobile.assertState(${input.check}): expected ${exp}, got ${val}.`);
+        }
+        return { [input.check]: val };
+      }
+      const attrName = input.attribute ?? "text";
+      const actual = await client.getAttribute(sid, eid, attrName);
+      if (input.expected !== undefined && actual !== String(input.expected)) {
+        throw new Error(
+          `mobile.assertState(attribute ${attrName}): expected "${String(input.expected)}", got "${String(actual)}".`,
+        );
+      }
+      return { attribute: attrName, value: actual };
+    },
+  });
+
+  const installApp = defineAction({
+    id: "mobile.installApp",
+    scope: "global",
+    capability: "mobile",
+    label: "Install Mobile App",
+    riskLevel: "active",
+    description: "Install an APK/IPA/APP bundle onto the device/emulator.",
+    inputSchema: z.object({
+      appPath: z.string().min(1),
+      sessionId: z.string().optional(),
+    }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
+      await client.installApp(sid, input.appPath);
+      return { installed: input.appPath };
+    },
+  });
+
+  const removeApp = defineAction({
+    id: "mobile.removeApp",
+    scope: "global",
+    capability: "mobile",
+    label: "Remove Mobile App",
+    riskLevel: "active",
+    description: "Uninstall an app by packageName or bundleId.",
+    inputSchema: z.object({
+      appId: z.string().min(1),
+      sessionId: z.string().optional(),
+    }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
+      await client.removeApp(sid, input.appId);
+      return { removed: input.appId };
+    },
+  });
+
+  const backgroundApp = defineAction({
+    id: "mobile.backgroundApp",
+    scope: "global",
+    capability: "mobile",
+    label: "Background Mobile App",
+    riskLevel: "safe",
+    description: "Send the active app to the background for N seconds (-1 keeps in background).",
+    inputSchema: z.object({
+      seconds: z.number().int().min(-1).max(300).default(3),
+      sessionId: z.string().optional(),
+    }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
+      await client.backgroundApp(sid, input.seconds);
+      return { backgroundedSeconds: input.seconds };
+    },
+  });
+
+  const openDeepLink = defineAction({
+    id: "mobile.openDeepLink",
+    scope: "global",
+    capability: "mobile",
+    label: "Open Mobile Deep Link",
+    riskLevel: "safe",
+    description: "Open an app deep link / universal link via Appium `mobile: deepLink`.",
+    inputSchema: z.object({
+      url: z.string().min(1),
+      packageOrBundleId: z.string().min(1),
+      sessionId: z.string().optional(),
+    }),
+    async run(ctx, input) {
+      const sid = requireSessionId(ctx, input.sessionId);
+      await client.executeScript(sid, "mobile: deepLink", [
+        { url: input.url, package: input.packageOrBundleId, bundleId: input.packageOrBundleId },
+      ]);
+      return { deepLink: input.url };
+    },
+  });
+
+  const DEFAULT_MOBILE_EXECUTE_ALLOWLIST = new Set([
+    "mobile: deepLink",
+    "mobile: scroll",
+    "mobile: swipeGesture",
+    "mobile: dragGesture",
+    "mobile: pinchOpenGesture",
+    "mobile: pinchCloseGesture",
+    "mobile: longClickGesture",
+    "mobile: pressButton",
+    "mobile: changePermissions",
+    "mobile: deviceInfo",
+    "mobile: getPerformanceData",
+    "mobile: activateApp",
+    "mobile: terminateApp",
+    "mobile: queryAppState",
+  ]);
+
+  const execute = defineAction({
+    id: "mobile.execute",
+    scope: "global",
+    capability: "mobile",
+    label: "Execute Appium Mobile Command",
+    riskLevel: "active",
+    description:
+      "Execute an allowlisted Appium `mobile:*` extension command (extended via limits.mobile.executeAllowlist).",
+    inputSchema: z.object({
+      script: z.string().min(1),
+      args: z.record(z.string(), z.unknown()).optional(),
+      sessionId: z.string().optional(),
+    }),
+    async run(ctx, input) {
+      const allowed = new Set([
+        ...DEFAULT_MOBILE_EXECUTE_ALLOWLIST,
+        ...(ctx.limits?.mobile.executeAllowlist ?? []),
+      ]);
+      if (!allowed.has(input.script)) {
+        throw new QakitError({
+          code: "SECURITY_ERROR",
+          actionId: "mobile.execute",
+          message: `Appium script "${input.script}" is not in the allowlist.`,
+          hint: `Use one of: ${Array.from(allowed).join(", ")} (or add to limits.mobile.executeAllowlist in qakit.config.ts).`,
+        });
+      }
+      const sid = requireSessionId(ctx, input.sessionId);
+      const result = await client.executeScript(sid, input.script, input.args ? [input.args] : []);
+      return { script: input.script, result };
     },
   });
 
@@ -1062,6 +1334,7 @@ export function createMobileActions(options: MobilePluginOptions = {}): ActionDe
     assertText,
     assertVisible,
     assertNotVisible,
+    assertState,
     waitForElement,
     waitForHidden,
     getText,
@@ -1079,6 +1352,11 @@ export function createMobileActions(options: MobilePluginOptions = {}): ActionDe
     switchContext,
     launchApp,
     terminateApp,
+    installApp,
+    removeApp,
+    backgroundApp,
+    openDeepLink,
+    execute,
     screenshot,
     closeSession,
   ];

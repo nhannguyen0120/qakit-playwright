@@ -777,6 +777,7 @@ export function createQakitMcpServer(
       mcpLogger.info("Executing run_test via MCP", { targetPath: resolvedTarget });
       const commonOpts = {
         env,
+        origin: "mcp" as const,
         trace: trace ?? "retain-on-failure",
         screenshotOnFailure: true,
         screenshotEveryStep,
@@ -798,7 +799,7 @@ export function createQakitMcpServer(
           result = results[0];
         } else {
           const passedCount = results.filter((r) => r.status === "passed").length;
-          const failedCount = results.length - passedCount;
+          const failedCount = results.filter((r) => r.status === "failed").length;
           result = {
             name: path.basename(safeTarget),
             filePath: safeTarget,
@@ -835,6 +836,7 @@ export function createQakitMcpServer(
     async ({ folderPath, env, trace, screenshotEveryStep, allureResultsDir }) => {
       const result = await runTestFolder(runtime, folderPath, {
         env,
+        origin: "mcp",
         trace: trace ?? "retain-on-failure",
         screenshotOnFailure: true,
         screenshotEveryStep,

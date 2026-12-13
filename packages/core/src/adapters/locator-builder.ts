@@ -23,7 +23,9 @@ export interface LocatorDescriptor {
     | "id"
     | "className"
     | "androidUiAutomator"
-    | "iosPredicate";
+    | "iosPredicate"
+    | "iosClassChain"
+    | "image";
   readonly value: string;
   /** Role-specific accessible name filter (for `by: "role"`). */
   readonly name?: string;
@@ -67,6 +69,8 @@ const BaseLocatorDescriptorSchema = z.object({
     "className",
     "androidUiAutomator",
     "iosPredicate",
+    "iosClassChain",
+    "image",
   ]),
   value: z.string().min(1),
   name: z.string().optional(),
@@ -419,6 +423,10 @@ export function resolveAppiumLocator(input: LocatorInput): { using: string; valu
       return { using: "-android uiautomator", value: input.value };
     case "iosPredicate":
       return { using: "-ios predicate string", value: input.value };
+    case "iosClassChain":
+      return { using: "-ios class chain", value: input.value };
+    case "image":
+      return { using: "-image", value: input.value };
     case "text": {
       const lit = escapeXPathLiteral(input.value);
       const expr = input.exact

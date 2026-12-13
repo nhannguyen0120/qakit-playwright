@@ -43,27 +43,35 @@ export class ReadOnlyOracleAdapter implements DbAdapter {
 
   async queryOne(
     sql: string,
-    params: unknown[] = [],
+    params: unknown[] | Record<string, unknown> = [],
+    opts?: { readonly timeoutMs?: number; readonly maxRows?: number },
   ): Promise<Record<string, unknown> | undefined> {
-    const rows = await this.queryAll(sql, params);
+    const rows = await this.queryAll(sql, params, opts);
     return rows[0];
   }
 
-  async queryAll(sql: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
+  async queryAll(
+    sql: string,
+    params: unknown[] | Record<string, unknown> = [],
+    opts?: { readonly timeoutMs?: number; readonly maxRows?: number },
+  ): Promise<Record<string, unknown>[]> {
     this.logger.debug("db-oracle.query", { sql });
     try {
       assertReadOnlySql(sql);
+      const timeout =
+        opts?.timeoutMs !== undefined ? Math.max(1, Math.floor(opts.timeoutMs)) : this.timeoutMs;
+      const cap = opts?.maxRows !== undefined ? Math.min(opts.maxRows, this.maxRows) : this.maxRows;
       const pool = await this.getPool();
       const conn = await pool.getConnection();
       try {
-        conn.callTimeout = this.timeoutMs;
+        conn.callTimeout = timeout;
         await conn.execute("SET TRANSACTION READ ONLY");
         const res = await conn.execute<Record<string, unknown>>(
           sql,
           params as oracledb.BindParameters,
           {
             outFormat: oracledb.OUT_FORMAT_OBJECT,
-            maxRows: this.maxRows,
+            maxRows: cap,
           },
         );
         await conn.rollback().catch(() => {});

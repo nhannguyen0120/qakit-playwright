@@ -3,6 +3,18 @@ export { createApiGlobalActions } from "./actions/builtins-api.js";
 export { createDbGlobalActions } from "./actions/builtins-db.js";
 export { createUiGlobalActions } from "./actions/builtins-ui.js";
 export { defineAction } from "./actions/define-action.js";
+export {
+  ArtifactOptionsSchema,
+  ClickOptionsSchema,
+  DbQueryOptionsSchema,
+  HttpAuthSchema,
+  HttpRequestOptionsSchema,
+  MobileTargetSchema,
+  ScreenshotOptionsSchema,
+  SecurityBaseSchema,
+  SecuritySeveritySchema,
+  TimeoutRetrySchema,
+} from "./actions/options/index.js";
 export { ActionRegistry, inferActionCapability } from "./actions/registry.js";
 export type {
   ActionContext,
@@ -71,6 +83,15 @@ export {
   type QakitErrorDetails,
   wrapError,
 } from "./errors.js";
+export {
+  DEFAULT_LIMITS,
+  HARD_LIMIT_CAPS,
+  NEVER_UNLOCKABLE_NUCLEI_TAGS,
+  type QakitLimits,
+  type ResolvedLimits,
+  resolveLimits,
+  validateLimitsConfig,
+} from "./limits.js";
 export {
   type LogEntry,
   type LoggerContext,

@@ -328,12 +328,15 @@ export function createCliProgram(): Command {
     );
 
   program
-    .command("validate <target>")
-    .description("Validate a YAML test case or JSON suite against config, actions, and $data")
+    .command("validate [target]")
+    .description(
+      "Validate a YAML test case, folder, or JSON suite against config, actions, and $data",
+    )
     .option("-c, --config <path>", "Path to qakit.config.ts", "qakit.config.ts")
-    .action(async (target: string, opts: { config: string }) => {
+    .option("-p, --path <path>", "Alias for target path")
+    .action(async (target: string | undefined, opts: { config: string; path?: string }) => {
       const runtime = await resolveRuntime(opts.config);
-      const absTarget = path.resolve(target);
+      const absTarget = path.resolve(opts.path ?? target ?? "tests");
 
       const validateYaml = async (yamlTarget: string) => {
         const { filePath, testCases } = await loadYamlTestAsset(runtime.workspaceRoot, yamlTarget);
@@ -429,7 +432,31 @@ export function createCliProgram(): Command {
         return filePath;
       };
 
-      if (absTarget.endsWith(".json")) {
+      const stat = await fs.stat(absTarget).catch(() => null);
+      if (stat?.isDirectory()) {
+        const collectYaml = async (dir: string): Promise<string[]> => {
+          const entries = await fs.readdir(dir, { withFileTypes: true });
+          const files: string[] = [];
+          for (const entry of entries) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+              files.push(...(await collectYaml(full)));
+            } else if (/\.ya?ml$/i.test(entry.name)) {
+              files.push(full);
+            }
+          }
+          return files.sort();
+        };
+        const yamlFiles = await collectYaml(absTarget);
+        if (yamlFiles.length === 0) {
+          throw new Error(`No YAML test files found in directory: ${absTarget}`);
+        }
+        for (const file of yamlFiles) {
+          const filePath = await validateYaml(file);
+          console.log(`VALID test: ${filePath}`);
+        }
+        console.log(`VALID directory: ${yamlFiles.length} test file(s)`);
+      } else if (absTarget.endsWith(".json")) {
         const { filePath, suite } = await loadJsonTestSuite(runtime.workspaceRoot, absTarget);
         if (suite.setup) {
           await validateYaml(path.resolve(path.dirname(filePath), suite.setup));
@@ -632,10 +659,44 @@ export function createCliProgram(): Command {
         await fs.writeFile(dest, f.content, "utf8");
         console.log(`CREATED: ${f.rel}`);
       }
-      if (installPackages.length > 0) {
-        console.log(`\nInstall selected plugins: npm i -D ${installPackages.join(" ")}`);
+      const pkgPath = path.join(root, "package.json");
+      const pkgExists = await fs
+        .access(pkgPath)
+        .then(() => true)
+        .catch(() => false);
+      if (!pkgExists || opts.force) {
+        const deps: Record<string, string> = {
+          "qakit-pw": "^0.3.0",
+          "@qakit-pw/core": "^0.3.0",
+        };
+        for (const pkg of installPackages) deps[pkg] = "^0.3.0";
+        const pkgJson = {
+          name:
+            path
+              .basename(root)
+              .toLowerCase()
+              .replace(/[^a-z0-9-_]+/g, "-")
+              .replace(/^[-_]+/, "") || "qakit-tests",
+          private: true,
+          type: "module",
+          scripts: {
+            studio: "qakit studio",
+            test: "qakit run suites/smoke.suite.json",
+          },
+          devDependencies: deps,
+        };
+        await fs.mkdir(root, { recursive: true });
+        await fs.writeFile(pkgPath, `${JSON.stringify(pkgJson, null, 2)}\n`, "utf8");
+        console.log("CREATED: package.json");
       }
-      console.log("Next: run `npx qakit studio` (or `npx qakit run tests/smoke/example.yaml`).");
+      if (installPackages.length > 0) {
+        console.log(`\nInstall dependencies: npm install (includes ${installPackages.join(", ")})`);
+      } else {
+        console.log("\nInstall dependencies: npm install");
+      }
+      console.log(
+        "Next: run `npx qakit-pw studio` (or `npx qakit-pw run tests/smoke/example.yaml`).",
+      );
     });
 
   program

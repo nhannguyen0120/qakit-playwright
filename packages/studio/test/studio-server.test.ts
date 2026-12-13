@@ -385,5 +385,59 @@ describe("@qakit-pw/studio Local Server Bridge", () => {
     expect(health.dbConfiguredCount).toBe(0);
     expect(health.assets.tests).toBeGreaterThanOrEqual(1);
     expect(health.assets.suites).toBeGreaterThanOrEqual(1);
+
+    // 11. Optional plugin catalog in /api/actions, availablePlugins in /api/config, and togglePlugin validation
+    const actionsWithOpt = (await (
+      await fetch(`${studio.url}/api/actions?app=storefront`)
+    ).json()) as {
+      actions: Array<{ id: string; enabled?: boolean; pluginPackage?: string }>;
+    };
+    const mobileStart = actionsWithOpt.actions.find((a) => a.id === "mobile.startSession");
+    expect(mobileStart).toBeDefined();
+    expect(mobileStart?.enabled).toBe(false);
+    expect(mobileStart?.pluginPackage).toBe("@qakit-pw/mobile");
+
+    const cfgRes = (await (await fetch(`${studio.url}/api/config`)).json()) as {
+      availablePlugins: Array<{
+        package: string;
+        id: string;
+        installed: boolean;
+        enabled: boolean;
+      }>;
+    };
+    expect(cfgRes.availablePlugins.map((p) => p.package)).toEqual([
+      "@qakit-pw/mobile",
+      "@qakit-pw/perf",
+      "@qakit-pw/security",
+    ]);
+
+    const badPkgToggle = await fetch(`${studio.url}/api/config`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        patch: { togglePlugin: { package: "@qakit-pw/evil", enabled: true } },
+      }),
+    });
+    expect(badPkgToggle.status).toBe(400);
+
+    const badUrlToggle = await fetch(`${studio.url}/api/config`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        patch: {
+          togglePlugin: { package: "@qakit-pw/mobile", enabled: true, serverUrl: 123 },
+        },
+      }),
+    });
+    expect(badUrlToggle.status).toBe(400);
+
+    const uninstalledToggle = await fetch(`${studio.url}/api/config`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        patch: { togglePlugin: { package: "@qakit-pw/mobile", enabled: true } },
+      }),
+    });
+    expect([200, 400]).toContain(uninstalledToggle.status);
   });
 });

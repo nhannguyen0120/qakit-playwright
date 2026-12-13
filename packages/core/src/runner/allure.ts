@@ -212,7 +212,9 @@ export async function writeAllureResults(
       tc.afterSteps?.find((s) => s.status === "failed");
 
     const fullName = `${tc.app}.${tc.name}`;
-    const allSkipped = tc.steps.length > 0 && tc.steps.every((s) => s.status === "skipped");
+    const allSkipped =
+      tc.status === "skipped" ||
+      (tc.steps.length > 0 && tc.steps.every((s) => s.status === "skipped"));
     const allureResult: AllureSdkTestResult = {
       uuid,
       historyId: md5(`${tc.app}::${tc.filePath}::${tc.name}`),

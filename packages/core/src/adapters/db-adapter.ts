@@ -34,13 +34,18 @@ export class ReadOnlySqliteAdapter implements DbAdapter {
 
   async queryOne(
     sql: string,
-    params: unknown[] = [],
+    params: unknown[] | Record<string, unknown> = [],
+    _opts?: { readonly timeoutMs?: number; readonly maxRows?: number },
   ): Promise<Record<string, unknown> | undefined> {
     this.logger.debug("db.queryOne", { sql });
     try {
       assertReadOnlySql(sql);
       const stmt = this.db.prepare(sql);
-      const row = stmt.get(...(params as SQLInputValue[])) as Record<string, unknown> | undefined;
+      const row = (
+        Array.isArray(params)
+          ? stmt.get(...(params as SQLInputValue[]))
+          : stmt.get(params as Record<string, SQLInputValue>)
+      ) as Record<string, unknown> | undefined;
       return row ? { ...row } : undefined;
     } catch (err) {
       const isGuardError = err instanceof Error && /read-only sql guard/i.test(err.message);
@@ -56,13 +61,22 @@ export class ReadOnlySqliteAdapter implements DbAdapter {
     }
   }
 
-  async queryAll(sql: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
+  async queryAll(
+    sql: string,
+    params: unknown[] | Record<string, unknown> = [],
+    opts?: { readonly timeoutMs?: number; readonly maxRows?: number },
+  ): Promise<Record<string, unknown>[]> {
     this.logger.debug("db.queryAll", { sql });
     try {
       assertReadOnlySql(sql);
       const stmt = this.db.prepare(sql);
-      const rows = stmt.all(...(params as SQLInputValue[])) as Record<string, unknown>[];
-      return rows.slice(0, this.maxRows).map((row) => ({ ...row }));
+      const rows = (
+        Array.isArray(params)
+          ? stmt.all(...(params as SQLInputValue[]))
+          : stmt.all(params as Record<string, SQLInputValue>)
+      ) as Record<string, unknown>[];
+      const cap = opts?.maxRows !== undefined ? Math.min(opts.maxRows, this.maxRows) : this.maxRows;
+      return rows.slice(0, cap).map((row) => ({ ...row }));
     } catch (err) {
       const isGuardError = err instanceof Error && /read-only sql guard/i.test(err.message);
       const wrapped = wrapError(err, {

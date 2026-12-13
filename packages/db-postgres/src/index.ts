@@ -58,23 +58,36 @@ export class ReadOnlyPostgresAdapter implements DbAdapter {
 
   async queryOne(
     sql: string,
-    params: unknown[] = [],
+    params: unknown[] | Record<string, unknown> = [],
+    opts?: { readonly timeoutMs?: number; readonly maxRows?: number },
   ): Promise<Record<string, unknown> | undefined> {
-    const rows = await this.queryAll(sql, params);
+    const rows = await this.queryAll(sql, params, opts);
     return rows[0];
   }
 
-  async queryAll(sql: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
+  async queryAll(
+    sql: string,
+    params: unknown[] | Record<string, unknown> = [],
+    opts?: { readonly timeoutMs?: number; readonly maxRows?: number },
+  ): Promise<Record<string, unknown>[]> {
     this.logger.debug("db-postgres.query", { sql });
     try {
       assertReadOnlySql(sql);
+      if (!Array.isArray(params)) {
+        throw new Error("PostgreSQL adapter requires positional $1, $2 array params.");
+      }
+      const timeout =
+        opts?.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs)
+          ? Math.max(100, Math.min(300_000, Math.floor(opts.timeoutMs)))
+          : this.timeoutMs;
+      const cap = opts?.maxRows !== undefined ? Math.min(opts.maxRows, this.maxRows) : this.maxRows;
       const client = await this.pool.connect();
       try {
         await client.query("BEGIN TRANSACTION READ ONLY");
-        await client.query(`SET LOCAL statement_timeout = ${this.timeoutMs}`);
+        await client.query(`SET LOCAL statement_timeout = ${timeout}`);
         const res = await client.query(sql, params);
         await client.query("COMMIT");
-        return res.rows.slice(0, this.maxRows).map((r) => ({ ...(r as Record<string, unknown>) }));
+        return res.rows.slice(0, cap).map((r) => ({ ...(r as Record<string, unknown>) }));
       } catch (innerErr) {
         await client.query("ROLLBACK").catch(() => {});
         throw innerErr;

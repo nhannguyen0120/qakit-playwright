@@ -20,6 +20,7 @@ import type { LoadedQakitRuntime } from "../config.js";
 import { loadDataModule } from "../data/loader.js";
 import { resolveTemplateValue } from "../data/resolver.js";
 import { QakitError, type QakitErrorCode, wrapError } from "../errors.js";
+import { resolveLimits } from "../limits.js";
 import { QakitLogger } from "../logger.js";
 import { redactSecrets } from "../security/secret-redactor.js";
 import { loadYamlTestAsset } from "../spec/parser.js";
@@ -96,6 +97,8 @@ export interface RunTestOptions {
   readonly signal?: AbortSignal;
   /** Pre-loaded `$data` module (avoids reloading per data-driven row). */
   readonly preloadedData?: Record<string, unknown>;
+  /** Execution origin for safety limit resolution (MCP keeps defaults unless allowForMcp is true). */
+  readonly origin?: "cli" | "studio" | "mcp";
 }
 
 function sanitizeFileSlug(value: string): string {
@@ -151,6 +154,27 @@ export async function runTestCase(
     sessionId,
   });
 
+  if (testCase.skip) {
+    const skippedResult: TestRunResult = {
+      name: testCase.name,
+      app: testCase.app,
+      filePath,
+      workerId,
+      sessionId,
+      runId,
+      status: "skipped",
+      durationMs: Date.now() - startedAt,
+      beforeSteps: [],
+      steps: [],
+      afterSteps: [],
+    };
+    options.onEvent?.({
+      type: "test:end",
+      result: skippedResult,
+    });
+    return skippedResult;
+  }
+
   const data =
     options.preloadedData ??
     (testCase.data ? await loadDataModule(runtime.workspaceRoot, testCase.data, filePath) : {});
@@ -190,6 +214,10 @@ export async function runTestCase(
   let screenshotPath: string | undefined;
   let tracePath: string | undefined;
 
+  const resolvedLimits = resolveLimits(runtime.config.limits, {
+    origin: options.origin ?? "cli",
+  });
+
   const createCtx = (
     stepLogger: QakitLogger = logger,
     hooks?: {
@@ -201,6 +229,7 @@ export async function runTestCase(
   ): ActionContext => ({
     appId: testCase.app,
     baseUrl: appCfg.baseUrl,
+    workspaceRoot: runtime.workspaceRoot,
     workerId,
     sessionId,
     logger: stepLogger,
@@ -209,6 +238,7 @@ export async function runTestCase(
     db,
     data,
     vars,
+    limits: resolvedLimits,
     invoke: invokeAction,
     async attachScreenshot(name, pngBuffer) {
       await fs.mkdir(artifactsDir, { recursive: true });
@@ -607,6 +637,8 @@ export interface ExpandedDataDrivenCase {
   readonly row?: unknown;
   readonly rowIndex?: number;
   readonly preloadedData?: Record<string, unknown>;
+  /** Execution origin for safety limit resolution (MCP keeps defaults unless allowForMcp is true). */
+  readonly origin?: "cli" | "studio" | "mcp";
 }
 
 function deriveRowLabel(row: unknown, index: number): string {

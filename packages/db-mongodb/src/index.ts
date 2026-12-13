@@ -148,38 +148,45 @@ export class ReadOnlyMongoAdapter implements DbAdapter {
 
   async queryOne(
     queryJson: string,
-    _params: unknown[] = [],
+    _params: unknown[] | Record<string, unknown> = [],
+    opts?: { readonly timeoutMs?: number; readonly maxRows?: number },
   ): Promise<Record<string, unknown> | undefined> {
-    const rows = await this.queryAll(queryJson);
+    const rows = await this.queryAll(queryJson, _params, opts);
     return rows[0];
   }
 
-  async queryAll(queryJson: string, _params: unknown[] = []): Promise<Record<string, unknown>[]> {
+  async queryAll(
+    queryJson: string,
+    _params: unknown[] | Record<string, unknown> = [],
+    opts?: { readonly timeoutMs?: number; readonly maxRows?: number },
+  ): Promise<Record<string, unknown>[]> {
     this.logger.debug("db-mongodb.query", { query: queryJson });
     try {
       const spec = parseReadOnlyMongoQuery(queryJson);
       const db = await this.ensureConnected();
       const coll = db.collection(spec.collection);
-      const cap = Math.min(spec.limit ?? this.maxRows, this.maxRows);
+      const maxTimeMS =
+        opts?.timeoutMs !== undefined ? Math.max(1, Math.floor(opts.timeoutMs)) : this.timeoutMs;
+      const effectiveMax =
+        opts?.maxRows !== undefined ? Math.min(opts.maxRows, this.maxRows) : this.maxRows;
+      const cap = Math.min(spec.limit ?? effectiveMax, effectiveMax);
 
       if (spec.operation === "countDocuments") {
         const count = await coll.countDocuments(spec.filter as Document, {
-          maxTimeMS: this.timeoutMs,
+          maxTimeMS,
         });
         return [{ count }];
       }
 
       if (spec.operation === "aggregate") {
         const pipeline = [...(spec.pipeline ?? []), { $limit: cap }];
-        const docs = await coll
-          .aggregate(pipeline as Document[], { maxTimeMS: this.timeoutMs })
-          .toArray();
+        const docs = await coll.aggregate(pipeline as Document[], { maxTimeMS }).toArray();
         return docs.map((d) => ({ ...d }));
       }
 
       let cursor = coll.find(spec.filter as Document, {
         projection: spec.projection as Document | undefined,
-        maxTimeMS: this.timeoutMs,
+        maxTimeMS,
       });
       if (spec.sort) {
         cursor = cursor.sort(spec.sort as Sort);

@@ -53,6 +53,7 @@ export function renderStudioStyles(): string {
       --shadow-pop: 0 12px 32px rgba(24, 24, 27, 0.12);
     }
     [data-theme="tokyo"] {
+      color-scheme: dark;
       --bg: #1a1b26;
       --surface: #24283b;
       --surface-2: #2f3549;
@@ -75,6 +76,7 @@ export function renderStudioStyles(): string {
       --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.5);
     }
     [data-theme="dracula"] {
+      color-scheme: dark;
       --bg: #21222c;
       --surface: #282a36;
       --surface-2: #343746;
@@ -190,7 +192,8 @@ export function renderStudioStyles(): string {
     }
     .ctrl-group select {
       border: 0;
-      background: transparent;
+      background-color: var(--surface);
+      border-radius: 4px;
       padding: 3px 4px;
       font-size: 12px;
       font-weight: 500;
@@ -524,8 +527,8 @@ export function renderStudioStyles(): string {
       font-family: var(--mono);
       font-size: 13px;
       line-height: 1.55;
-      background: var(--code-bg);
-      color: var(--code-fg);
+      background: var(--bg);
+      color: var(--text);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
       padding: 12px 14px;
@@ -628,7 +631,7 @@ export function renderStudioStyles(): string {
     .status-dot.pass { background: var(--pass); }
     .status-dot.fail { background: var(--fail); }
     .status-dot.warn { background: var(--warn); }
-    select, option { background-color: var(--surface); color: var(--text); }
+    select, select option { background-color: var(--surface); color: var(--text); }
     .kv-table { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
     .kv-row { display: grid; grid-template-columns: 20px 1fr 1fr auto; gap: 6px; align-items: center; }
     .kv-row input[type="text"], .kv-row input:not([type]) { padding: 5px 8px; font-size: 12px; font-family: var(--mono); }

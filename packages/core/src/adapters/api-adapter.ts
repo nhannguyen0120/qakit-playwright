@@ -28,39 +28,54 @@ export class PlaywrightApiAdapter implements ApiAdapter {
   async request(options: ApiRequestOptions): Promise<ApiResponseSnapshot> {
     this.logger.debug(`api.request ${options.method} ${options.url}`);
     try {
-      const apiCtx = await this.ensureContext();
-      const res = await apiCtx.fetch(options.url, {
-        method: options.method,
-        headers: options.headers,
-        params: options.params,
-        data: options.body,
-        form: options.form,
-        multipart: options.multipart,
-        timeout: options.timeoutMs,
-        maxRedirects: options.maxRedirects,
-      });
+      const needsCustomCtx =
+        options.ignoreHTTPSErrors !== undefined ||
+        (options.clientCertificates && options.clientCertificates.length > 0);
+      const customCtx = needsCustomCtx
+        ? await playwrightRequest.newContext({
+            baseURL: this.baseUrl,
+            ignoreHTTPSErrors: options.ignoreHTTPSErrors,
+            clientCertificates: options.clientCertificates,
+          })
+        : undefined;
+      try {
+        const apiCtx = customCtx ?? (await this.ensureContext());
+        const res = await apiCtx.fetch(options.url, {
+          method: options.method,
+          headers: options.headers,
+          params: options.params,
+          data: options.body,
+          form: options.form,
+          multipart: options.multipart,
+          timeout: options.timeoutMs,
+          maxRedirects: options.maxRedirects,
+          failOnStatusCode: options.failOnStatusCode,
+        });
 
-      const rawText = await res.text();
-      const respHeaders = res.headers();
-      const contentType = respHeaders["content-type"] ?? "";
-      let parsedBody: unknown = rawText;
+        const rawText = await res.text();
+        const respHeaders = res.headers();
+        const contentType = respHeaders["content-type"] ?? "";
+        let parsedBody: unknown = rawText;
 
-      if (contentType.includes("application/json") && rawText.trim().length > 0) {
-        try {
-          parsedBody = JSON.parse(rawText);
-        } catch {
-          parsedBody = rawText;
+        if (contentType.includes("application/json") && rawText.trim().length > 0) {
+          try {
+            parsedBody = JSON.parse(rawText);
+          } catch {
+            parsedBody = rawText;
+          }
         }
-      }
 
-      this.lastResponse = {
-        status: res.status(),
-        headers: respHeaders,
-        body: parsedBody,
-        rawText,
-      };
-      this.logger.debug(`api.request completed`, { status: this.lastResponse.status });
-      return this.lastResponse;
+        this.lastResponse = {
+          status: res.status(),
+          headers: respHeaders,
+          body: parsedBody,
+          rawText,
+        };
+        this.logger.debug(`api.request completed`, { status: this.lastResponse.status });
+        return this.lastResponse;
+      } finally {
+        if (customCtx) await customCtx.dispose();
+      }
     } catch (err) {
       const wrapped = wrapError(err, {
         code: "API_ACTION_ERROR",

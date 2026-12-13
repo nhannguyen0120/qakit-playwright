@@ -185,7 +185,7 @@ export async function runTestSuiteFile(
       items: filtered,
       workers: effectiveWorkers,
       stopOnFailure: suite.stopOnFailure,
-      isFailure: (res) => res.status !== "passed",
+      isFailure: (res) => res.status === "failed",
       task: async (item, slot) => {
         let sharedBrowser = options.sharedBrowser;
         if (!sharedBrowser && reuseBrowser && item.needsBrowser) {
@@ -212,7 +212,7 @@ export async function runTestSuiteFile(
             rowIndex: item.rowIndex,
             preloadedData: item.preloadedData,
           });
-          if (lastResult.status === "passed") break;
+          if (lastResult.status === "passed" || lastResult.status === "skipped") break;
         }
         return lastResult!;
       },
@@ -232,7 +232,7 @@ export async function runTestSuiteFile(
   }
 
   const passedCount = results.filter((r) => r.status === "passed").length;
-  const failedCount = results.length - passedCount;
+  const failedCount = results.filter((r) => r.status === "failed").length;
 
   const suiteResult: SuiteRunResult = {
     runId,

@@ -1,6 +1,6 @@
 {
   "name": "@qakit-pw/mcp",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Domain-Aware MCP server (Stdio & Localhost HTTP) for qakit letting AI coding agents explore DOM, record YAML tests, and run deterministic Playwright suites.",
   "license": "Apache-2.0",
   "type": "module",

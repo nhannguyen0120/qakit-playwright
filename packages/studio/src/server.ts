@@ -30,6 +30,7 @@ import {
   parseYamlTestAsset,
   type RunEvent,
   redactSecrets,
+  resolveLimits,
   resolveSafePath,
   resolveTemplateValue,
   runTestAssetFile,
@@ -145,6 +146,15 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
   res.end(JSON.stringify(redactSecrets(payload)));
 }
 
+function sendRawJson(res: http.ServerResponse, status: number, payload: unknown): void {
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  res.end(JSON.stringify(payload));
+}
+
 function isAllowedLocalRequest(req: http.IncomingMessage, actualPort: number): boolean {
   const allowedHosts = new Set([`127.0.0.1:${actualPort}`, `localhost:${actualPort}`]);
   const host = (req.headers.host ?? "").toLowerCase();
@@ -166,6 +176,341 @@ function isAllowedLocalRequest(req: http.IncomingMessage, actualPort: number): b
   }
 
   return true;
+}
+
+const OPTIONAL_PLUGIN_SPECS = [
+  {
+    package: "@qakit-pw/mobile",
+    id: "mobile",
+    label: "Mobile Automation (Appium 2 Android / iOS)",
+    importName: "mobilePlugin",
+    defaultInit: 'mobilePlugin({ serverUrl: "http://127.0.0.1:4723" })',
+  },
+  {
+    package: "@qakit-pw/perf",
+    id: "perf",
+    label: "Performance Testing (Web Vitals, k6, Lighthouse)",
+    importName: "perfPlugin",
+    defaultInit: "perfPlugin()",
+  },
+  {
+    package: "@qakit-pw/security",
+    id: "security",
+    label: "Security Audit (Headers, Cookies, CORS, Auth, Nuclei)",
+    importName: "securityPlugin",
+    defaultInit: "securityPlugin()",
+  },
+] as const;
+
+function isPackageResolvable(workspaceRoot: string, pkgName: string): boolean {
+  try {
+    const req = createRequire(path.join(workspaceRoot, "package.json"));
+    req.resolve(pkgName);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface OptionalCatalogItem {
+  id: string;
+  scope: "global";
+  description: string;
+  capability: string;
+  label: string;
+  riskLevel: string;
+  enabled: false;
+  installed: boolean;
+  pluginPackage: string;
+  jsonSchema: Record<string, unknown>;
+}
+
+function getOptionalPluginCatalog(
+  registeredIds: ReadonlySet<string>,
+  workspaceRoot: string,
+): OptionalCatalogItem[] {
+  const installedByPkg = new Map<string, boolean>(
+    OPTIONAL_PLUGIN_SPECS.map((s) => [s.package, isPackageResolvable(workspaceRoot, s.package)]),
+  );
+  const defs: Array<Omit<OptionalCatalogItem, "enabled" | "installed" | "jsonSchema">> = [
+    {
+      id: "perf.webVitals",
+      scope: "global",
+      description: "Measure Core Web Vitals (LCP, FCP, TTFB, CLS) on active Playwright page",
+      capability: "perf",
+      label: "Web Vitals",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/perf",
+    },
+    {
+      id: "perf.k6Load",
+      scope: "global",
+      description: "Run Grafana k6 HTTP load test with VU/stages and p95/p99/RPS SLA assertions",
+      capability: "perf",
+      label: "k6 Load Test",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/perf",
+    },
+    {
+      id: "perf.lighthouse",
+      scope: "global",
+      description: "Run Lighthouse audit (performance, accessibility, SEO, LCP, CLS, TBT)",
+      capability: "perf",
+      label: "Lighthouse Audit",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/perf",
+    },
+    {
+      id: "security.auditHeaders",
+      scope: "global",
+      description:
+        "Audit HTTP security response headers (CSP, nosniff, X-Frame-Options, Referrer-Policy, HSTS)",
+      capability: "security",
+      label: "Audit Security Headers",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/security",
+    },
+    {
+      id: "security.auditCookies",
+      scope: "global",
+      description: "Audit Set-Cookie flags (HttpOnly, Secure, SameSite)",
+      capability: "security",
+      label: "Audit Cookies",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/security",
+    },
+    {
+      id: "security.auditCors",
+      scope: "global",
+      description: "Check CORS headers for wildcard/reflected origin with credentials",
+      capability: "security",
+      label: "Audit CORS",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/security",
+    },
+    {
+      id: "security.auditAuth",
+      scope: "global",
+      description: "Verify unauthenticated requests are rejected with 401/403",
+      capability: "security",
+      label: "Audit Auth Guard",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/security",
+    },
+    {
+      id: "security.scanExposure",
+      scope: "global",
+      description: "Probe sensitive files/endpoints (.env, .git/config, actuator, swagger)",
+      capability: "security",
+      label: "Scan Exposure",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/security",
+    },
+    {
+      id: "security.nucleiScan",
+      scope: "global",
+      description: "Run Nuclei vulnerability scanner with safe-tag allowlist",
+      capability: "security",
+      label: "Nuclei Scan",
+      riskLevel: "moderate",
+      pluginPackage: "@qakit-pw/security",
+    },
+    {
+      id: "mobile.startSession",
+      scope: "global",
+      description: "Start an Appium 2 W3C WebDriver mobile session (Android / iOS)",
+      capability: "mobile",
+      label: "Start Mobile Session",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/mobile",
+    },
+    {
+      id: "mobile.tap",
+      scope: "global",
+      description: "Tap a mobile element",
+      capability: "mobile",
+      label: "Mobile Tap",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/mobile",
+    },
+    {
+      id: "mobile.tapAt",
+      scope: "global",
+      description: "Tap exact screen coordinates (x, y)",
+      capability: "mobile",
+      label: "Mobile Tap Coordinates",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/mobile",
+    },
+    {
+      id: "mobile.fill",
+      scope: "global",
+      description: "Fill text into a mobile input",
+      capability: "mobile",
+      label: "Mobile Fill",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/mobile",
+    },
+    {
+      id: "mobile.getPageSource",
+      scope: "global",
+      description: "Retrieve mobile UI hierarchy XML source",
+      capability: "mobile",
+      label: "Mobile XML Source",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/mobile",
+    },
+    {
+      id: "mobile.screenshot",
+      scope: "global",
+      description: "Capture mobile device screenshot",
+      capability: "mobile",
+      label: "Mobile Screenshot",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/mobile",
+    },
+    {
+      id: "mobile.closeSession",
+      scope: "global",
+      description: "Close active Appium 2 mobile session",
+      capability: "mobile",
+      label: "Close Mobile Session",
+      riskLevel: "safe",
+      pluginPackage: "@qakit-pw/mobile",
+    },
+  ];
+  const optionalSchemas: Record<string, Record<string, unknown>> = {
+    "perf.webVitals": {
+      type: "object",
+      properties: {
+        maxLcpMs: { type: "number", description: "Max Largest Contentful Paint (ms)" },
+        maxCls: { type: "number", description: "Max Cumulative Layout Shift" },
+        maxTtfbMs: { type: "number", description: "Max Time To First Byte (ms)" },
+        maxFcpMs: { type: "number", description: "Max First Contentful Paint (ms)" },
+        maxTbtMs: { type: "number", description: "Max Total Blocking Time (ms)" },
+        networkProfile: { type: "string", enum: ["none", "slow3g", "4g"] },
+        cpuSlowdown: { type: "number" },
+      },
+    },
+    "perf.k6Load": {
+      type: "object",
+      properties: {
+        path: { type: "string", default: "/" },
+        method: {
+          type: "string",
+          enum: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"],
+          default: "GET",
+        },
+        vus: { type: "number", default: 5 },
+        durationSec: { type: "number", default: 5 },
+        maxP95Ms: { type: "number" },
+        maxErrorRate: { type: "number" },
+      },
+    },
+    "perf.lighthouse": {
+      type: "object",
+      properties: {
+        path: { type: "string", default: "/" },
+        formFactor: { type: "string", enum: ["desktop", "mobile"], default: "desktop" },
+        minPerformanceScore: { type: "number", default: 70 },
+        minAccessibilityScore: { type: "number" },
+        minSeoScore: { type: "number" },
+        maxLcpMs: { type: "number" },
+        maxCls: { type: "number" },
+      },
+    },
+    "security.auditHeaders": {
+      type: "object",
+      properties: {
+        path: { type: "string", default: "/" },
+        requireHsts: { type: "boolean", default: false },
+        forbidPoweredBy: { type: "boolean", default: true },
+        failOnSeverity: { type: "string", enum: ["info", "low", "medium", "high", "critical"] },
+      },
+    },
+    "security.auditCookies": {
+      type: "object",
+      properties: {
+        path: { type: "string", default: "/" },
+        method: { type: "string", enum: ["GET", "POST"], default: "GET" },
+        requireSecure: { type: "boolean", default: false },
+      },
+    },
+    "security.auditCors": {
+      type: "object",
+      properties: {
+        path: { type: "string", default: "/" },
+        probeOrigin: { type: "string", default: "https://evil.example" },
+      },
+    },
+    "security.auditAuth": {
+      type: "object",
+      required: ["path"],
+      properties: {
+        path: { type: "string", default: "/api/orders" },
+        method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE"], default: "GET" },
+      },
+    },
+    "security.scanExposure": {
+      type: "object",
+      properties: {
+        path: { type: "string", default: "/" },
+      },
+    },
+    "security.nucleiScan": {
+      type: "object",
+      properties: {
+        path: { type: "string", default: "/" },
+        severities: { type: "array", items: { type: "string" } },
+        tags: { type: "array", items: { type: "string" } },
+        failOnSeverity: {
+          type: "string",
+          enum: ["info", "low", "medium", "high", "critical"],
+          default: "high",
+        },
+      },
+    },
+    "mobile.startSession": {
+      type: "object",
+      required: ["platformName", "deviceName"],
+      properties: {
+        platformName: { type: "string", enum: ["Android", "iOS"], default: "Android" },
+        deviceName: { type: "string", default: "emulator-5554" },
+        app: { type: "string" },
+        appPackage: { type: "string" },
+        appActivity: { type: "string" },
+        bundleId: { type: "string" },
+      },
+    },
+    "mobile.tap": {
+      type: "object",
+      properties: {
+        selector: { type: "string" },
+        timeoutMs: { type: "number", default: 5000 },
+      },
+    },
+    "mobile.tapAt": {
+      type: "object",
+      required: ["x", "y"],
+      properties: { x: { type: "number" }, y: { type: "number" } },
+    },
+    "mobile.fill": {
+      type: "object",
+      required: ["text"],
+      properties: { selector: { type: "string" }, text: { type: "string" } },
+    },
+    "mobile.getPageSource": { type: "object", properties: {} },
+    "mobile.screenshot": { type: "object", properties: { name: { type: "string" } } },
+    "mobile.closeSession": { type: "object", properties: {} },
+  };
+  return defs
+    .filter((item) => !registeredIds.has(item.id))
+    .map((item) => ({
+      ...item,
+      enabled: false as const,
+      installed: installedByPkg.get(item.pluginPackage) ?? false,
+      jsonSchema: optionalSchemas[item.id] ?? { type: "object", properties: {} },
+    }));
 }
 
 export async function startStudioServer(
@@ -463,7 +808,10 @@ export async function startStudioServer(
           sendJson(res, 400, { error: `Unknown or missing app "${appId}".` });
           return;
         }
-        sendJson(res, 200, { appId, actions: runtime.registry.listSchemasForApp(appId) });
+        const registered = runtime.registry.listSchemasForApp(appId);
+        const registeredIds = new Set(registered.map((a) => a.id));
+        const optional = getOptionalPluginCatalog(registeredIds, runtime.workspaceRoot);
+        sendJson(res, 200, { appId, actions: [...registered, ...optional] });
         return;
       }
 
@@ -557,7 +905,7 @@ export async function startStudioServer(
             dataKeys = [];
           }
         }
-        sendJson(res, 200, { path: rel, asset, testCase: asset, testCases, rawYaml, dataKeys });
+        sendRawJson(res, 200, { path: rel, asset, testCase: asset, testCases, rawYaml, dataKeys });
         return;
       }
 
@@ -570,13 +918,13 @@ export async function startStudioServer(
         }>(req);
         if (body.rawYaml !== undefined) {
           const parsed = parseYamlTestAsset(body.rawYaml, body.path ?? "unsaved.yaml");
-          sendJson(res, 200, { asset: parsed, testCase: parsed, rawYaml: body.rawYaml });
+          sendRawJson(res, 200, { asset: parsed, testCase: parsed, rawYaml: body.rawYaml });
           return;
         }
         const targetObj = body.asset ?? body.testCase ?? {};
         const yamlText = stringifyYaml(targetObj, { indent: 2 });
         const validated = parseYamlTestAsset(yamlText, body.path ?? "unsaved.yaml");
-        sendJson(res, 200, { asset: validated, testCase: validated, rawYaml: yamlText });
+        sendRawJson(res, 200, { asset: validated, testCase: validated, rawYaml: yamlText });
         return;
       }
 
@@ -599,7 +947,7 @@ export async function startStudioServer(
         const validated = parseYamlTestAsset(yamlText, safePath);
         await fs.mkdir(path.dirname(safePath), { recursive: true });
         await fs.writeFile(safePath, yamlText, "utf8");
-        sendJson(res, 200, {
+        sendRawJson(res, 200, {
           path: body.path,
           asset: validated,
           testCase: validated,
@@ -691,6 +1039,15 @@ export async function startStudioServer(
           keys = flattenKeys(loaded);
           preview = redactSecrets(loaded);
           structured = loaded;
+          if (
+            staticMatch?.[1] &&
+            loaded &&
+            typeof loaded === "object" &&
+            !Array.isArray(loaded) &&
+            !/\b(process\.env|fetch\s*\(|Math\.random|Date\.now|crypto\.|fs\.)/.test(staticMatch[1])
+          ) {
+            isDynamicSource = false;
+          }
         } catch (err) {
           preview = { error: err instanceof Error ? err.message : String(err) };
         }
@@ -899,191 +1256,34 @@ export async function startStudioServer(
           enabled: true,
         }));
         const registeredIds = new Set(allActions.map((a) => a.id));
-        const optionalCatalog: Array<{
-          id: string;
-          scope: string;
-          description: string;
-          capability: string;
-          label: string;
-          riskLevel: string;
-          enabled: boolean;
-          pluginPackage: string;
-        }> = [
-          {
-            id: "perf.webVitals",
-            scope: "global",
-            description: "Measure Core Web Vitals (LCP, FCP, TTFB, CLS) on active Playwright page",
-            capability: "perf",
-            label: "Web Vitals",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/perf",
-          },
-          {
-            id: "perf.k6Load",
-            scope: "global",
-            description:
-              "Run Grafana k6 HTTP load test with VU/stages and p95/p99/RPS SLA assertions",
-            capability: "perf",
-            label: "k6 Load Test",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/perf",
-          },
-          {
-            id: "perf.lighthouse",
-            scope: "global",
-            description: "Run Lighthouse audit (performance, accessibility, SEO, LCP, CLS, TBT)",
-            capability: "perf",
-            label: "Lighthouse Audit",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/perf",
-          },
-          {
-            id: "security.auditHeaders",
-            scope: "global",
-            description:
-              "Audit HTTP security response headers (CSP, nosniff, X-Frame-Options, Referrer-Policy, HSTS)",
-            capability: "security",
-            label: "Audit Security Headers",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/security",
-          },
-          {
-            id: "security.auditCookies",
-            scope: "global",
-            description: "Audit Set-Cookie flags (HttpOnly, Secure, SameSite)",
-            capability: "security",
-            label: "Audit Cookies",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/security",
-          },
-          {
-            id: "security.auditCors",
-            scope: "global",
-            description: "Check CORS headers for wildcard/reflected origin with credentials",
-            capability: "security",
-            label: "Audit CORS",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/security",
-          },
-          {
-            id: "security.auditAuth",
-            scope: "global",
-            description: "Verify unauthenticated requests are rejected with 401/403",
-            capability: "security",
-            label: "Audit Auth Guard",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/security",
-          },
-          {
-            id: "security.scanExposure",
-            scope: "global",
-            description: "Probe sensitive files/endpoints (.env, .git/config, actuator, swagger)",
-            capability: "security",
-            label: "Scan Exposure",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/security",
-          },
-          {
-            id: "security.nucleiScan",
-            scope: "global",
-            description: "Run Nuclei vulnerability scanner with safe-tag allowlist",
-            capability: "security",
-            label: "Nuclei Scan",
-            riskLevel: "moderate",
-            enabled: false,
-            pluginPackage: "@qakit-pw/security",
-          },
-          {
-            id: "mobile.startSession",
-            scope: "global",
-            description: "Start an Appium 2 W3C WebDriver mobile session (Android / iOS)",
-            capability: "mobile",
-            label: "Start Mobile Session",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/mobile",
-          },
-          {
-            id: "mobile.tap",
-            scope: "global",
-            description: "Tap a mobile element",
-            capability: "mobile",
-            label: "Mobile Tap",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/mobile",
-          },
-          {
-            id: "mobile.tapAt",
-            scope: "global",
-            description: "Tap exact screen coordinates (x, y)",
-            capability: "mobile",
-            label: "Mobile Tap Coordinates",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/mobile",
-          },
-          {
-            id: "mobile.fill",
-            scope: "global",
-            description: "Fill text into a mobile input",
-            capability: "mobile",
-            label: "Mobile Fill",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/mobile",
-          },
-          {
-            id: "mobile.getPageSource",
-            scope: "global",
-            description: "Retrieve mobile UI hierarchy XML source",
-            capability: "mobile",
-            label: "Mobile XML Source",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/mobile",
-          },
-          {
-            id: "mobile.screenshot",
-            scope: "global",
-            description: "Capture mobile device screenshot",
-            capability: "mobile",
-            label: "Mobile Screenshot",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/mobile",
-          },
-          {
-            id: "mobile.closeSession",
-            scope: "global",
-            description: "Close active Appium 2 mobile session",
-            capability: "mobile",
-            label: "Close Mobile Session",
-            riskLevel: "safe",
-            enabled: false,
-            pluginPackage: "@qakit-pw/mobile",
-          },
-        ].filter((item) => !registeredIds.has(item.id));
+        const optionalCatalog = getOptionalPluginCatalog(registeredIds, runtime.workspaceRoot);
+
+        const activePluginIds = new Set((runtime.config.plugins ?? []).map((p) => p.id));
+        const availablePlugins = OPTIONAL_PLUGIN_SPECS.map((spec) => ({
+          package: spec.package,
+          id: spec.id,
+          label: spec.label,
+          installed: isPackageResolvable(runtime.workspaceRoot, spec.package),
+          enabled:
+            activePluginIds.has(spec.package) ||
+            activePluginIds.has(spec.id) ||
+            allActions.some((a) => a.capability === spec.id),
+          installCmd: `pnpm add -D ${spec.package}`,
+        }));
         const [hasK6, hasNuclei, hasAppium] = await Promise.all([
           checkCommandAvailable("k6"),
           checkCommandAvailable("nuclei"),
           checkCommandAvailable("appium"),
         ]);
-        sendJson(res, 200, {
+        sendRawJson(res, 200, {
           configPath: runtime.configPath,
           workspaceRoot: runtime.workspaceRoot,
           apps,
           environments: runtime.config.environments ?? {},
           actions: [...allActions, ...optionalCatalog],
           enabledActionCount: allActions.length,
+          availablePlugins,
+          limits: resolveLimits(runtime.config.limits, { origin: "studio" }),
           plugins: { k6: hasK6, nuclei: hasNuclei, appium: hasAppium },
           registeredPlugins: (runtime.config.plugins ?? []).map((p) => ({
             name: p.id,
@@ -1102,6 +1302,7 @@ export async function startStudioServer(
             removeApp?: string;
             upsertEnv?: { name: string; apps: Record<string, { baseUrl: string }> };
             removeEnv?: string;
+            togglePlugin?: { package: string; enabled: boolean; serverUrl?: string };
           };
         }>(req);
         const safeCfg = resolveSafePath(
@@ -1110,7 +1311,7 @@ export async function startStudioServer(
         );
         let nextRaw = body.rawConfig;
         if (nextRaw === undefined && body.patch) {
-          const curRaw = await fs.readFile(safeCfg, "utf8");
+          const curRaw = await fs.readFile(safeCfg, "utf8").catch(() => "");
           const appsCopy: Record<string, { baseUrl: string; description?: string }> = {};
           for (const [id, cfg] of Object.entries(runtime.config.apps)) {
             appsCopy[id] = {
@@ -1146,94 +1347,202 @@ export async function startStudioServer(
           if (body.patch.removeEnv) {
             delete envsCopy[body.patch.removeEnv];
           }
-          // Patch apps / environments blocks cleanly if present, or fall back to clean defineConfig
-          const hasCustomHooks = /actions\s*:|createDbAdapter\s*:|plugins\s*:/.test(curRaw);
-          if (hasCustomHooks) {
-            const replaceConfigBlock = (
-              source: string,
-              propName: string,
-              valueLiteral: string | null,
-            ): { updated: string; found: boolean } => {
-              const re = new RegExp(`\\b${propName}\\s*:\\s*\\{`);
-              const match = re.exec(source);
-              if (!match) return { updated: source, found: false };
-              const openIdx = match.index + match[0].length - 1;
-              let depth = 0;
-              let quote: string | null = null;
-              let escaped = false;
-              let closeIdx = -1;
-              for (let i = openIdx; i < source.length; i++) {
-                const ch = source[i]!;
-                if (escaped) {
-                  escaped = false;
-                  continue;
+          if (body.patch.togglePlugin !== undefined) {
+            const tp = body.patch.togglePlugin;
+            if (
+              !tp ||
+              typeof tp !== "object" ||
+              typeof tp.package !== "string" ||
+              typeof tp.enabled !== "boolean"
+            ) {
+              sendJson(res, 400, {
+                error: "togglePlugin requires string package and boolean enabled.",
+              });
+              return;
+            }
+            if (tp.serverUrl !== undefined && typeof tp.serverUrl !== "string") {
+              sendJson(res, 400, { error: "togglePlugin.serverUrl must be a string." });
+              return;
+            }
+            if (typeof tp.serverUrl === "string" && tp.serverUrl.trim()) {
+              try {
+                const parsed = new URL(tp.serverUrl.trim());
+                if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+                  throw new Error("invalid protocol");
                 }
-                if (quote) {
-                  if (ch === "\\") escaped = true;
-                  else if (ch === quote) quote = null;
-                  continue;
+              } catch {
+                sendJson(res, 400, {
+                  error: "togglePlugin.serverUrl must be a valid http:// or https:// URL.",
+                });
+                return;
+              }
+            }
+            const spec = OPTIONAL_PLUGIN_SPECS.find((s) => s.package === tp.package);
+            if (!spec) {
+              sendJson(res, 400, { error: `Unknown plugin package "${tp.package}".` });
+              return;
+            }
+            if (tp.enabled && !isPackageResolvable(runtime.workspaceRoot, spec.package)) {
+              sendJson(res, 400, {
+                error: `Package "${spec.package}" is not installed. Run: pnpm add -D ${spec.package}`,
+              });
+              return;
+            }
+            let patched = curRaw;
+            const importLine = `import { ${spec.importName} } from "${spec.package}";`;
+            const callExpr =
+              spec.id === "mobile" && typeof tp.serverUrl === "string" && tp.serverUrl.trim()
+                ? `mobilePlugin({ serverUrl: ${JSON.stringify(tp.serverUrl.trim())} })`
+                : spec.defaultInit;
+            if (tp.enabled) {
+              if (!patched.includes(spec.package)) {
+                patched = `${importLine}\n${patched}`;
+              }
+              if (!patched.includes(`${spec.importName}(`)) {
+                if (/plugins\s*:\s*\[/.test(patched)) {
+                  patched = patched.replace(/plugins\s*:\s*\[/, (m) => `${m}\n    ${callExpr},`);
+                } else if (/defineConfig\s*\(\s*\{/.test(patched)) {
+                  patched = patched.replace(
+                    /defineConfig\s*\(\s*\{/,
+                    (m) => `${m}\n  plugins: [${callExpr}],`,
+                  );
+                } else {
+                  sendJson(res, 400, {
+                    error:
+                      "Could not auto-patch qakit.config.ts (expected defineConfig({ ... }) or plugins: [...]). Edit it in Advanced Raw Config.",
+                  });
+                  return;
                 }
-                if (ch === '"' || ch === "'" || ch === "`") {
-                  quote = ch;
-                  continue;
-                }
-                if (ch === "{") depth++;
-                else if (ch === "}") {
-                  depth--;
-                  if (depth === 0) {
-                    closeIdx = i;
-                    break;
+              }
+            } else {
+              // Remove import specifier safely even when grouped with other specifiers
+              const pkgEsc = spec.package.replace("/", "\\/");
+              patched = patched.replace(
+                new RegExp(`^import\\s+\\{([^}]*)\\}\\s+from\\s+["']${pkgEsc}["'];?\\r?\\n?`, "gm"),
+                (_full, specsRaw: string) => {
+                  const kept = specsRaw
+                    .split(",")
+                    .map((s) => s.trim())
+                    .filter((s) => s && s !== spec.importName);
+                  return kept.length
+                    ? `import { ${kept.join(", ")} } from "${spec.package}";\n`
+                    : "";
+                },
+              );
+              // Remove balanced-paren plugin call
+              const callRe = new RegExp(`\\s*${spec.importName}\\s*\\(`);
+              let cm = callRe.exec(patched);
+              while (cm) {
+                let depth = 0;
+                let end = -1;
+                for (let i = cm.index + cm[0].length - 1; i < patched.length; i++) {
+                  const ch = patched[i]!;
+                  if (ch === "(") depth++;
+                  else if (ch === ")") {
+                    depth--;
+                    if (depth === 0) {
+                      end = i + 1;
+                      if (patched[end] === ",") end++;
+                      break;
+                    }
                   }
                 }
-              }
-              if (closeIdx === -1) return { updated: source, found: false };
-              let endIdx = closeIdx + 1;
-              if (valueLiteral === null) {
-                if (source[endIdx] === ",") endIdx++;
-                const lineStart = source.lastIndexOf("\n", match.index);
-                const prefix = source.slice(lineStart + 1, match.index);
-                const startIdx = /^\s*$/.test(prefix) ? lineStart + 1 : match.index;
-                if (source[endIdx] === "\r") endIdx++;
-                if (source[endIdx] === "\n") endIdx++;
-                return { updated: source.slice(0, startIdx) + source.slice(endIdx), found: true };
-              }
-              return {
-                updated: `${source.slice(0, match.index)}${propName}: ${valueLiteral}${source.slice(endIdx)}`,
-                found: true,
-              };
-            };
-
-            let patched = curRaw;
-            if (body.patch.upsertApp || body.patch.removeApp) {
-              const appsJson = JSON.stringify(appsCopy, null, 2).replace(/\n/g, "\n  ");
-              const resApps = replaceConfigBlock(patched, "apps", appsJson);
-              patched = resApps.updated;
-            }
-            if (body.patch.upsertEnv || body.patch.removeEnv) {
-              const hasEnvs = Object.keys(envsCopy).length > 0;
-              if (hasEnvs) {
-                const envJson = JSON.stringify(envsCopy, null, 2).replace(/\n/g, "\n  ");
-                const resEnvs = replaceConfigBlock(patched, "environments", envJson);
-                if (resEnvs.found) {
-                  patched = resEnvs.updated;
-                } else {
-                  patched = patched.replace(
-                    /\}\s*\)\s*;?\s*$/,
-                    `  environments: ${envJson},\n});\n`,
-                  );
-                }
-              } else {
-                patched = replaceConfigBlock(patched, "environments", null).updated;
+                if (end === -1) break;
+                patched = patched.slice(0, cm.index) + patched.slice(end);
+                cm = callRe.exec(patched);
               }
             }
             nextRaw = patched;
           } else {
-            nextRaw = [
-              'import { defineConfig } from "@qakit-pw/core";',
-              "",
-              `export default defineConfig(${JSON.stringify({ apps: appsCopy, ...(Object.keys(envsCopy).length ? { environments: envsCopy } : {}) }, null, 2)});`,
-              "",
-            ].join("\n");
+            // Patch apps / environments blocks cleanly if present, or fall back to clean defineConfig
+            const hasCustomHooks = /actions\s*:|createDbAdapter\s*:|plugins\s*:/.test(curRaw);
+            if (hasCustomHooks) {
+              const replaceConfigBlock = (
+                source: string,
+                propName: string,
+                valueLiteral: string | null,
+              ): { updated: string; found: boolean } => {
+                const re = new RegExp(`\\b${propName}\\s*:\\s*\\{`);
+                const match = re.exec(source);
+                if (!match) return { updated: source, found: false };
+                const openIdx = match.index + match[0].length - 1;
+                let depth = 0;
+                let quote: string | null = null;
+                let escaped = false;
+                let closeIdx = -1;
+                for (let i = openIdx; i < source.length; i++) {
+                  const ch = source[i]!;
+                  if (escaped) {
+                    escaped = false;
+                    continue;
+                  }
+                  if (quote) {
+                    if (ch === "\\") escaped = true;
+                    else if (ch === quote) quote = null;
+                    continue;
+                  }
+                  if (ch === '"' || ch === "'" || ch === "`") {
+                    quote = ch;
+                    continue;
+                  }
+                  if (ch === "{") depth++;
+                  else if (ch === "}") {
+                    depth--;
+                    if (depth === 0) {
+                      closeIdx = i;
+                      break;
+                    }
+                  }
+                }
+                if (closeIdx === -1) return { updated: source, found: false };
+                let endIdx = closeIdx + 1;
+                if (valueLiteral === null) {
+                  if (source[endIdx] === ",") endIdx++;
+                  const lineStart = source.lastIndexOf("\n", match.index);
+                  const prefix = source.slice(lineStart + 1, match.index);
+                  const startIdx = /^\s*$/.test(prefix) ? lineStart + 1 : match.index;
+                  if (source[endIdx] === "\r") endIdx++;
+                  if (source[endIdx] === "\n") endIdx++;
+                  return { updated: source.slice(0, startIdx) + source.slice(endIdx), found: true };
+                }
+                return {
+                  updated: `${source.slice(0, match.index)}${propName}: ${valueLiteral}${source.slice(endIdx)}`,
+                  found: true,
+                };
+              };
+
+              let patched = curRaw;
+              if (body.patch.upsertApp || body.patch.removeApp) {
+                const appsJson = JSON.stringify(appsCopy, null, 2).replace(/\n/g, "\n  ");
+                const resApps = replaceConfigBlock(patched, "apps", appsJson);
+                patched = resApps.updated;
+              }
+              if (body.patch.upsertEnv || body.patch.removeEnv) {
+                const hasEnvs = Object.keys(envsCopy).length > 0;
+                if (hasEnvs) {
+                  const envJson = JSON.stringify(envsCopy, null, 2).replace(/\n/g, "\n  ");
+                  const resEnvs = replaceConfigBlock(patched, "environments", envJson);
+                  if (resEnvs.found) {
+                    patched = resEnvs.updated;
+                  } else {
+                    patched = patched.replace(
+                      /\}\s*\)\s*;?\s*$/,
+                      `  environments: ${envJson},\n});\n`,
+                    );
+                  }
+                } else {
+                  patched = replaceConfigBlock(patched, "environments", null).updated;
+                }
+              }
+              nextRaw = patched;
+            } else {
+              nextRaw = [
+                'import { defineConfig } from "@qakit-pw/core";',
+                "",
+                `export default defineConfig(${JSON.stringify({ apps: appsCopy, ...(Object.keys(envsCopy).length ? { environments: envsCopy } : {}) }, null, 2)});`,
+                "",
+              ].join("\n");
+            }
           }
         }
         if (typeof nextRaw !== "string" || !nextRaw.trim()) {
@@ -1888,6 +2197,7 @@ export const ${exportName} = defineAction({
             screenshotOnFailure: body.screenshotOnFailure ?? true,
             screenshotEveryStep: Boolean(body.screenshotEveryStep),
             trace: safeTrace,
+            origin: "studio" as const,
             signal: ac.signal,
             onEvent,
           };
@@ -1915,6 +2225,7 @@ export const ${exportName} = defineAction({
           } else {
             const results = await runTestAssetFile(runtime, safeTarget, {
               ...runOpts,
+              origin: "studio",
               ...(body.caseIndex !== undefined ? { caseIndex: body.caseIndex } : {}),
               ...(body.stepRange ? { stepRange: body.stepRange } : {}),
             });
@@ -1923,7 +2234,7 @@ export const ${exportName} = defineAction({
               sendEvent("complete", results[0]);
             } else {
               const passedCount = results.filter((r) => r.status === "passed").length;
-              const failedCount = results.length - passedCount;
+              const failedCount = results.filter((r) => r.status === "failed").length;
               const syntheticSuite = {
                 name: path.basename(safeTarget),
                 filePath: safeTarget,

@@ -13,6 +13,7 @@ import {
   PlaywrightApiAdapter,
   QakitLogger,
   redactSecrets,
+  resolveLimits,
   resolveSafePath,
   resolveTemplateValue,
   SessionRecorder,
@@ -198,9 +199,11 @@ export class McpSessionStore {
     const createCtx = (): ActionContext => ({
       appId: session.appId,
       baseUrl: session.baseUrl,
+      workspaceRoot: this.runtime.workspaceRoot,
       workerId: session.workerId,
       sessionId: session.id,
       logger: session.logger,
+      limits: resolveLimits(this.runtime.config.limits, { origin: "mcp" }),
       get ui() {
         return session.ui;
       },
